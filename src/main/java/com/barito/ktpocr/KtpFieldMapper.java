@@ -7,6 +7,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -69,15 +70,34 @@ final class KtpFieldMapper {
             "^(?:KABUPATEN|KAB\\.|KOTA)[: ]+(.+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern DATE_AT_END = Pattern.compile(
             "(?<![0-9])([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4})$");
+    private static final Pattern PLACE_TEXT = Pattern.compile("[\\p{L}][\\p{L} .'’\\-]*");
     private static final DateTimeFormatter PRINTED_DATE = DateTimeFormatter.ofPattern("d-M-uuuu")
             .withResolverStyle(ResolverStyle.STRICT);
+    private static final Pattern MALE = Pattern.compile("LAKI[\\s\\p{Pd}]*LAKI");
+    private static final Pattern BLOOD_TYPE = Pattern.compile("(?:AB|A|B|O)[+-]?");
     private static final Set<Field> KTP_LABELS = EnumSet.of(NIK, BIRTH, BLOOD, RT_RW, VALIDITY);
+    private static final Set<Field> FOOTER_ADJACENT_FIELDS = EnumSet.of(OCCUPATION, NATIONALITY, VALIDITY);
+    private static final Set<Field> DETACHED_FIELDS = EnumSet.of(SEX, BLOOD, OCCUPATION, NATIONALITY, VALIDITY);
 
     KtpFields map(AzureAnalysis analysis) {
         Map<Field, String> values = new EnumMap<>(Field.class);
+        Map<Field, String> lineValues = new EnumMap<>(Field.class);
         Set<Field> observed = EnumSet.noneOf(Field.class);
-        readPairs(analysis.keyValuePairs(), values, observed);
-        PlaceAndDate footer = readLines(analysis.pages(), values, observed);
+        var page = analysis.pages() == null || analysis.pages().isEmpty() ? null : analysis.pages().getFirst();
+        Layout layout = readLayout(page);
+        PlaceAndDate footer = readLines(page, layout, lineValues, observed);
+        if (layout != null) {
+            putIfReadable(lineValues, CITY, layout.headerCity());
+        }
+        readPairs(analysis.keyValuePairs(), values, observed, layout, lineValues);
+        String pairBirthPlace = values.get(BIRTH_PLACE);
+        String lineBirthPlace = lineValues.get(BIRTH_PLACE);
+        if (!values.containsKey(BIRTH_DATE) && lineValues.containsKey(BIRTH_DATE)
+                && pairBirthPlace != null && lineBirthPlace != null
+                && normalizeLabel(lineBirthPlace).startsWith(normalizeLabel(pairBirthPlace) + " ")) {
+            values.put(BIRTH_PLACE, lineBirthPlace);
+        }
+        lineValues.forEach(values::putIfAbsent);
         putIfReadable(values, ISSUE_PLACE, footer.place());
         putIfReadable(values, ISSUE_DATE, footer.date());
 
@@ -93,7 +113,7 @@ final class KtpFieldMapper {
     }
 
     private static void readPairs(List<AzureAnalysis.KeyValuePair> pairs, Map<Field, String> values,
-                                  Set<Field> observed) {
+                                  Set<Field> observed, Layout layout, Map<Field, String> lineValues) {
         Map<Field, Double> confidence = new EnumMap<>(Field.class);
         if (pairs == null) {
             return;
@@ -115,6 +135,10 @@ final class KtpFieldMapper {
                 observed.add(candidate.field());
                 for (LabeledValue normalized : normalizeValue(candidate)) {
                     Field target = normalized.field();
+                    if (layout != null && FOOTER_ADJACENT_FIELDS.contains(target) && lineValues.containsKey(target)
+                            && layout.includesFooter(pair.value(), candidate.value(), lineValues.get(target))) {
+                        continue;
+                    }
                     if (normalized.value() != null && score > confidence.getOrDefault(target, -1.0)) {
                         values.put(target, normalized.value());
                         confidence.put(target, score);
@@ -124,14 +148,15 @@ final class KtpFieldMapper {
         }
     }
 
-    private static PlaceAndDate readLines(List<AzureAnalysis.Page> pages, Map<Field, String> values,
+    private static PlaceAndDate readLines(AzureAnalysis.Page page, Layout layout, Map<Field, String> values,
                                           Set<Field> observed) {
-        if (pages == null || pages.isEmpty() || pages.getFirst() == null || pages.getFirst().lines() == null) {
+        if (page == null || page.lines() == null) {
             return new PlaceAndDate(null, null);
         }
-        List<String> lines = pages.getFirst().lines().stream()
+        Map<AzureAnalysis.Text, String> replacements = layout == null ? Map.of() : layout.replacements();
+        List<String> lines = page.lines().stream()
                 .filter(line -> line != null && line.content() != null)
-                .map(line -> line.content().strip())
+                .map(line -> replacements.getOrDefault(line, line.content()).strip())
                 .filter(line -> !line.isBlank())
                 .toList();
         boolean startedBody = false;
@@ -164,7 +189,231 @@ final class KtpFieldMapper {
                 }
             }
         }
-        return issuanceFooter(lines, validityLine);
+        return layout != null && layout.sawFooterText() ? layout.issueDetails() : issuanceFooter(lines, validityLine);
+    }
+
+    private static Layout readLayout(AzureAnalysis.Page page) {
+        if (page == null || page.lines() == null || page.width() == null
+                || !Double.isFinite(page.width()) || page.width() <= 0) {
+            return null;
+        }
+        List<PositionedLine> lines = page.lines().stream().filter(line -> line != null && line.content() != null)
+                .map(line -> new PositionedLine(line, Box.from(line.polygon()), leadingField(line.content())))
+                .filter(line -> line.box() != null).toList();
+        Map<AzureAnalysis.Text, String> replacements = new HashMap<>();
+        String city = positionedCityHeader(lines);
+        attachBirthDetails(lines, page.width(), replacements);
+        attachDetachedValues(lines, page.width(), replacements);
+        List<PositionedLine> anchors = lines.stream().filter(line -> FOOTER_ADJACENT_FIELDS.contains(line.field()))
+                .sorted(Comparator.comparingDouble(line -> line.box().centerY())).toList();
+        if (anchors.isEmpty()) {
+            return new Layout(replacements, List.of(), false, city);
+        }
+
+        double rowHeight = anchors.stream().mapToDouble(line -> line.box().height()).average().orElseThrow();
+        double columnStart = anchors.stream().mapToDouble(line -> line.box().left()).min().orElseThrow()
+                + page.width() / 2;
+        double top = anchors.getFirst().box().centerY() - 2 * rowHeight;
+        double bottom = anchors.getLast().box().centerY() + 2 * rowHeight;
+        List<IssueText> candidates = new ArrayList<>();
+        List<PositionedWord> words = positionedWords(page.words());
+        for (var line : lines) {
+            double centerY = line.box().centerY();
+            if (centerY < top || centerY > bottom || line.box().right() < columnStart) {
+                continue;
+            }
+            if (line.field() == null && line.box().left() >= columnStart) {
+                candidates.add(new IssueText(line, line.source().content().strip(), "", line.box(),
+                        spans(line.source())));
+            } else if (FOOTER_ADJACENT_FIELDS.contains(line.field())) {
+                candidates.addAll(splitFooterText(line, words, columnStart, rowHeight));
+            }
+        }
+
+        List<IssueText> places = candidates.stream()
+                .filter(candidate -> PLACE_TEXT.matcher(candidate.content()).matches()).toList();
+        List<IssueText> dates = candidates.stream()
+                .filter(candidate -> DATE_AT_END.matcher(candidate.content()).matches()
+                        && isoDate(candidate.content()) != null).toList();
+        List<IssueText> footer = uniqueFooter(places, dates, rowHeight);
+        footer.forEach(text -> replacements.put(text.line().source(), text.body()));
+        return new Layout(replacements, footer, !places.isEmpty() || !dates.isEmpty(), city);
+    }
+
+    private static List<PositionedWord> positionedWords(List<AzureAnalysis.Word> words) {
+        if (words == null) {
+            return List.of();
+        }
+        return words.stream().filter(word -> word != null && word.span() != null && word.content() != null)
+                .map(word -> new PositionedWord(word, Box.from(word.polygon())))
+                .filter(word -> word.box() != null)
+                .sorted(Comparator.comparingInt(word -> word.source().span().offset())).toList();
+    }
+
+    private static List<IssueText> splitFooterText(PositionedLine line, List<PositionedWord> words,
+                                                   double columnStart, double rowHeight) {
+        var lineSpans = spans(line.source());
+        List<PositionedWord> lineWords = words.stream()
+                .filter(word -> lineSpans.stream().anyMatch(span -> span.contains(word.source().span()))).toList();
+        List<IssueText> candidates = new ArrayList<>();
+        for (int i = 1; i < lineWords.size(); i++) {
+            Box next = lineWords.get(i).box();
+            if (next.left() < columnStart || next.left() - lineWords.get(i - 1).box().right() < 2 * rowHeight) {
+                continue;
+            }
+            List<PositionedWord> right = lineWords.subList(i, lineWords.size());
+            String suffix = right.stream().map(word -> word.source().content()).collect(Collectors.joining(" "));
+            String body = withoutSuffix(line.source().content(), suffix);
+            if (body != null && !body.isBlank()) {
+                candidates.add(new IssueText(line, suffix, body, next.union(right.getLast().box()),
+                        right.stream().map(word -> word.source().span()).toList()));
+            }
+        }
+        return candidates;
+    }
+
+    private static List<IssueText> uniqueFooter(List<IssueText> places, List<IssueText> dates, double rowHeight) {
+        List<IssueText> footer = List.of();
+        for (IssueText date : dates) {
+            var above = places.stream().filter(place -> {
+                double distance = date.box().centerY() - place.box().centerY();
+                return distance >= rowHeight / 2 && distance <= 3 * rowHeight && place.box().alignedWith(date.box());
+            }).sorted(Comparator.comparingDouble(place -> place.box().centerY())).toList();
+            if (above.isEmpty()) {
+                continue;
+            }
+            if (!footer.isEmpty() || above.size() > 2) {
+                return List.of();
+            }
+            if (above.size() == 1) {
+                footer = List.of(above.getFirst(), date);
+                continue;
+            }
+            IssueText upper = above.getFirst();
+            IssueText lower = above.getLast();
+            double placeGap = lower.box().centerY() - upper.box().centerY();
+            if (placeGap < rowHeight / 2 || placeGap > 1.6 * rowHeight
+                    || !upper.box().alignedWith(lower.box()) || CITY_HEADER.matcher(lower.content()).matches()) {
+                return List.of();
+            }
+            footer = List.of(upper, lower, date);
+        }
+        return footer;
+    }
+
+    private static String positionedCityHeader(List<PositionedLine> lines) {
+        double nikRow = lines.stream().filter(line -> line.field() == NIK)
+                .mapToDouble(line -> line.box().centerY()).min().orElse(Double.NEGATIVE_INFINITY);
+        var candidates = lines.stream().filter(line -> line.box().centerY() < nikRow)
+                .map(line -> line.source().content().strip())
+                .filter(text -> CITY_HEADER.matcher(text).matches()).distinct().limit(2).toList();
+        return candidates.size() == 1 ? candidates.getFirst() : null;
+    }
+
+    private static void attachBirthDetails(List<PositionedLine> lines, double pageWidth,
+                                           Map<AzureAnalysis.Text, String> replacements) {
+        for (var label : lines) {
+            if (label.field() != BIRTH) {
+                continue;
+            }
+            String text = label.source().content().strip();
+            var leading = LEADING_LABEL.matcher(text);
+            leading.find();
+            String firstPart = text.substring(leading.end());
+            PositionedLine valueLine = label;
+            if (firstPart.isBlank()) {
+                var detached = detachedValues(lines, label, label.box().left() + pageWidth / 2, replacements);
+                if (detached.size() != 1) {
+                    continue;
+                }
+                valueLine = detached.getFirst();
+                firstPart = valueLine.source().content().strip().replaceFirst("^[:：]\\s*", "");
+            }
+            String complete = firstPart;
+            if (PLACE_TEXT.matcher(firstPart).matches()) {
+                var continuation = birthContinuation(lines, label, valueLine);
+                if (continuation != null) {
+                    complete += " " + continuation.source().content().strip();
+                    replacements.put(continuation.source(), "");
+                }
+            }
+            if (valueLine != label || !complete.equals(firstPart)) {
+                replacements.put(label.source(), text.substring(0, leading.end()).stripTrailing() + " " + complete);
+                if (valueLine != label) {
+                    replacements.put(valueLine.source(), "");
+                }
+            }
+        }
+    }
+
+    private static PositionedLine birthContinuation(List<PositionedLine> lines, PositionedLine label,
+                                                      PositionedLine valueLine) {
+        Box first = valueLine.box();
+        double height = first.height();
+        double minLeft = valueLine == label ? label.box().left() + 4 * height : first.left() - height;
+        double maxLeft = valueLine == label ? first.right() : first.left() + height;
+        double nextLabelRow = lines.stream()
+                .filter(line -> line.field() != null && line.box().left() <= label.box().left() + height
+                        && line.box().centerY() > label.box().centerY() + height / 2)
+                .mapToDouble(line -> line.box().centerY()).min().orElse(Double.POSITIVE_INFINITY);
+        var candidates = lines.stream().filter(line -> line.field() == null
+                        && line.box().left() >= minLeft && line.box().left() <= maxLeft
+                        && line.box().centerY() >= first.centerY() + height / 2
+                        && line.box().centerY() <= first.centerY() + 1.6 * height
+                        && line.box().centerY() < nextLabelRow
+                        && placeAndDate(line.source().content().strip()).date() != null)
+                .limit(2).toList();
+        return candidates.size() == 1 ? candidates.getFirst() : null;
+    }
+
+    private static void attachDetachedValues(List<PositionedLine> lines, double pageWidth,
+                                             Map<AzureAnalysis.Text, String> replacements) {
+        for (var anchor : lines) {
+            if (!DETACHED_FIELDS.contains(anchor.field())) {
+                continue;
+            }
+            String label = replacements.getOrDefault(anchor.source(), anchor.source().content()).strip();
+            var leading = LEADING_LABEL.matcher(label);
+            if (!leading.find() || leading.end() != label.length()) {
+                continue;
+            }
+            double rightLimit = anchor.field() == BLOOD ? pageWidth : anchor.box().left() + pageWidth / 2;
+            var nearby = detachedValues(lines, anchor, rightLimit, replacements);
+            if (nearby.size() == 1) {
+                var source = nearby.getFirst().source();
+                replacements.put(anchor.source(), label + " " + source.content().strip());
+                replacements.put(source, "");
+            }
+        }
+    }
+
+    private static List<PositionedLine> detachedValues(List<PositionedLine> lines, PositionedLine anchor,
+                                                        double rightLimit,
+                                                        Map<AzureAnalysis.Text, String> replacements) {
+        return lines.stream()
+                .filter(line -> line.field() == null && !replacements.containsKey(line.source())
+                        && line.box().left() >= anchor.box().right() && line.box().left() < rightLimit
+                        && Math.abs(line.box().centerY() - anchor.box().centerY()) <= anchor.box().height() / 2)
+                .limit(2).toList();
+    }
+
+    private static Field leadingField(String line) {
+        var leading = LEADING_LABEL.matcher(line.strip());
+        return leading.find() ? LABELS.get(normalizeLabel(leading.group(1))) : null;
+    }
+
+    private static List<AzureAnalysis.Span> spans(AzureAnalysis.Text text) {
+        return text.spans() == null ? List.of() : text.spans().stream().filter(span -> span != null).toList();
+    }
+
+    private static String withoutSuffix(String text, String suffix) {
+        if (suffix.isBlank()) {
+            return null;
+        }
+        String pattern = Arrays.stream(suffix.strip().split("\\s+")).map(Pattern::quote)
+                .collect(Collectors.joining("\\s+"));
+        var match = Pattern.compile("(?iu)(?<!\\S)" + pattern + "\\s*$").matcher(text);
+        return match.find() ? text.substring(0, match.start()).stripTrailing() : null;
     }
 
     private static PlaceAndDate issuanceFooter(List<String> lines, int validityLine) {
@@ -175,7 +424,7 @@ final class KtpFieldMapper {
                 if (combined.place() != null && combined.date() != null) {
                     return combined;
                 }
-                if (next.matches("[\\p{L}][\\p{L} .'’\\-]*") && validityLine + 2 < lines.size()) {
+                if (PLACE_TEXT.matcher(next).matches() && validityLine + 2 < lines.size()) {
                     String date = isoDate(lines.get(validityLine + 2));
                     if (date != null) {
                         return new PlaceAndDate(next, date);
@@ -211,6 +460,15 @@ final class KtpFieldMapper {
                 String digits = value.replaceAll("[\\s\\p{Zs}]", "");
                 yield List.of(new LabeledValue(NIK, digits.matches("[0-9]{16}") ? digits : null));
             }
+            case SEX -> {
+                String sex = value.toUpperCase(Locale.ROOT);
+                yield List.of(new LabeledValue(SEX, sex.equals("PEREMPUAN") ? sex
+                        : MALE.matcher(sex).matches() ? "LAKI-LAKI" : null));
+            }
+            case BLOOD -> {
+                String bloodType = value.toUpperCase(Locale.ROOT);
+                yield List.of(new LabeledValue(BLOOD, BLOOD_TYPE.matcher(bloodType).matches() ? bloodType : null));
+            }
             case BIRTH_DATE, ISSUE_DATE -> List.of(new LabeledValue(field, isoDate(value)));
             case BIRTH, ISSUE -> {
                 PlaceAndDate parts = placeAndDate(value);
@@ -242,7 +500,7 @@ final class KtpFieldMapper {
         }
         var date = DATE_AT_END.matcher(value);
         if (!date.find()) {
-            return new PlaceAndDate(value.matches("[\\p{L}][\\p{L} .'’\\-]*") ? value : null, null);
+            return new PlaceAndDate(PLACE_TEXT.matcher(value).matches() ? value : null, null);
         }
         String place = value.substring(0, date.start()).replaceFirst("[\\s,/;\\-]+$", "");
         return new PlaceAndDate(place.isBlank() ? null : place, isoDate(date.group(1)));
@@ -280,4 +538,78 @@ final class KtpFieldMapper {
     private record LabeledValue(Field field, String value) {}
 
     private record PlaceAndDate(String place, String date) {}
+
+    private record Layout(Map<AzureAnalysis.Text, String> replacements, List<IssueText> footer,
+                          boolean sawFooterText, String headerCity) {
+        PlaceAndDate issueDetails() {
+            if (footer.isEmpty()) {
+                return new PlaceAndDate(null, null);
+            }
+            String place = footer.subList(0, footer.size() - 1).stream()
+                    .map(IssueText::content).collect(Collectors.joining(" "));
+            return new PlaceAndDate(place, isoDate(footer.getLast().content()));
+        }
+
+        boolean includesFooter(AzureAnalysis.Text value, String raw, String clean) {
+            var valueSpans = spans(value);
+            for (IssueText text : footer) {
+                if (valueSpans.stream().anyMatch(span -> text.spans().stream().anyMatch(span::overlaps))) {
+                    return true;
+                }
+                String prefix = withoutSuffix(raw, text.content());
+                if (prefix != null && prefix.strip().replaceAll("\\s+", " ")
+                        .equalsIgnoreCase(clean.replaceAll("\\s+", " "))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private record IssueText(PositionedLine line, String content, String body, Box box,
+                             List<AzureAnalysis.Span> spans) {}
+
+    private record PositionedLine(AzureAnalysis.Text source, Box box, Field field) {}
+
+    private record PositionedWord(AzureAnalysis.Word source, Box box) {}
+
+    private record Box(double left, double top, double right, double bottom) {
+        static Box from(List<Double> polygon) {
+            if (polygon == null || polygon.size() != 8
+                    || polygon.stream().anyMatch(value -> value == null || !Double.isFinite(value))) {
+                return null;
+            }
+            double left = polygon.getFirst();
+            double top = polygon.get(1);
+            double right = left;
+            double bottom = top;
+            for (int i = 2; i < polygon.size(); i += 2) {
+                left = Math.min(left, polygon.get(i));
+                right = Math.max(right, polygon.get(i));
+                top = Math.min(top, polygon.get(i + 1));
+                bottom = Math.max(bottom, polygon.get(i + 1));
+            }
+            return left < right && top < bottom ? new Box(left, top, right, bottom) : null;
+        }
+
+        double height() {
+            return bottom - top;
+        }
+
+        double centerY() {
+            return (top + bottom) / 2;
+        }
+
+        Box union(Box other) {
+            return new Box(Math.min(left, other.left), Math.min(top, other.top), Math.max(right, other.right),
+                    Math.max(bottom, other.bottom));
+        }
+
+        boolean alignedWith(Box other) {
+            double centerX = (left + right) / 2;
+            double otherCenterX = (other.left + other.right) / 2;
+            return (otherCenterX >= left && otherCenterX <= right)
+                    || (centerX >= other.left && centerX <= other.right);
+        }
+    }
 }
