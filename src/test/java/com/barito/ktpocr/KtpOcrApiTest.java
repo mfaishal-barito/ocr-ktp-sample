@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "logging.level.com.barito.ktpocr.AzureDocumentClient=DEBUG")
+        properties = "logging.level.com.barito.ktpocr.client.AzureDocumentClient=DEBUG")
 class KtpOcrApiTest {
 
     private static final String MODEL = "/formrecognizer/documentModels/prebuilt-document";

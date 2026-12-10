@@ -1,6 +1,10 @@
-package com.barito.ktpocr;
+package com.barito.ktpocr.controller;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
+import com.barito.ktpocr.model.BatchResult;
+import com.barito.ktpocr.model.BatchResult.BatchItem;
+import com.barito.ktpocr.model.KtpFields;
+import com.barito.ktpocr.model.OcrFailure;
+import com.barito.ktpocr.service.KtpOcrService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -13,7 +17,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.ArrayList;
 import java.util.List;
 
-import static com.barito.ktpocr.OcrFailure.Kind.INVALID_REQUEST;
+import static com.barito.ktpocr.model.OcrFailure.Kind.INVALID_REQUEST;
 
 @RestController
 @RequestMapping(path = "/api/v1/ktp/extract", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -31,7 +35,7 @@ final class KtpOcrController {
         if (files.size() != 1) {
             throw new OcrFailure(INVALID_REQUEST);
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ocr.extract(files.getFirst()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ocr.extract(files.getFirst()::getInputStream));
     }
 
     @PostMapping(path = "/batch", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -42,16 +46,12 @@ final class KtpOcrController {
         List<BatchItem> items = new ArrayList<>(files.size());
         for (int index = 0; index < files.size(); index++) {
             try {
-                items.add(new BatchItem(index, 200, ocr.extract(files.get(index)), null));
+                items.add(new BatchItem(index, 200, ocr.extract(files.get(index)::getInputStream), null));
             } catch (OcrFailure failure) {
-                items.add(new BatchItem(index, failure.status().value(), null, failure.body()));
+                items.add(new BatchItem(index, OcrErrorHandler.statusFor(failure).value(), null,
+                        OcrErrorHandler.bodyFor(failure)));
             }
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new BatchResult(List.copyOf(items)));
     }
-
-    record BatchResult(List<BatchItem> items) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    record BatchItem(int index, int status, KtpFields data, OcrFailure.ErrorBody error) {}
 }

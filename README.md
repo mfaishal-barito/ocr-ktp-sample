@@ -62,7 +62,7 @@ Select **KTP OCR API** in **Run and Debug**. Press **F5** to debug or **Ctrl+F5*
 The VS Code launch configuration prints each successful Azure `analyzeResult` as indented JSON at `DEBUG` level. Use synthetic KTP images when inspecting the log because the result contains recognized card details. To enable the same output with Maven, run this in the PowerShell session where you set the Azure endpoint and key.
 
 ```powershell
-mvn spring-boot:run '-Dspring-boot.run.arguments=--logging.level.com.barito.ktpocr.AzureDocumentClient=DEBUG'
+mvn spring-boot:run '-Dspring-boot.run.arguments=--logging.level.com.barito.ktpocr.client.AzureDocumentClient=DEBUG'
 ```
 
 ## Try the API

@@ -1,5 +1,8 @@
-package com.barito.ktpocr;
+package com.barito.ktpocr.service;
 
+import com.barito.ktpocr.model.AzureAnalysis;
+import com.barito.ktpocr.model.KtpFields;
+import com.barito.ktpocr.model.OcrFailure;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -19,8 +22,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import static com.barito.ktpocr.KtpFieldMapper.Field.*;
-import static com.barito.ktpocr.OcrFailure.Kind.KTP_UNREADABLE;
+import static com.barito.ktpocr.model.OcrFailure.Kind.KTP_UNREADABLE;
+import static com.barito.ktpocr.service.KtpFieldMapper.Field.*;
 
 @Component
 final class KtpFieldMapper {

@@ -1,11 +1,15 @@
-package com.barito.ktpocr;
+package com.barito.ktpocr.service;
 
+import com.barito.ktpocr.model.AzureAnalysis;
+import com.barito.ktpocr.model.KtpFields;
+import com.barito.ktpocr.model.OcrFailure;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Arrays;
 import java.util.List;
 
+import static com.barito.ktpocr.model.OcrFailure.Kind.KTP_UNREADABLE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -49,10 +53,10 @@ class KtpFieldMapperTest {
     void rejectsUnrelatedTextAndUnlabeledNumbers() {
         assertThatThrownBy(() -> mapper.map(analysis(null, "Nama: NAMA CONTOH", "0000000000000001")))
                 .isInstanceOfSatisfying(OcrFailure.class,
-                        failure -> assertThat(failure.body().code()).isEqualTo("KTP_UNREADABLE"));
+                        failure -> assertThat(failure.kind()).isEqualTo(KTP_UNREADABLE));
         assertThatThrownBy(() -> mapper.map(analysis(null, "NIK:", "Gol. Darah: -")))
                 .isInstanceOfSatisfying(OcrFailure.class,
-                        failure -> assertThat(failure.body().code()).isEqualTo("KTP_UNREADABLE"));
+                        failure -> assertThat(failure.kind()).isEqualTo(KTP_UNREADABLE));
     }
 
     @Test
@@ -179,11 +183,12 @@ class KtpFieldMapperTest {
     }
 
     private static AzureAnalysis analysis(List<AzureAnalysis.KeyValuePair> pairs, String... lines) {
-        return new AzureAnalysis(pairs,
-                List.of(new AzureAnalysis.Page(Arrays.stream(lines).map(AzureAnalysis.Text::new).toList())));
+        var text = Arrays.stream(lines).map(line -> new AzureAnalysis.Text(line, null, null)).toList();
+        return new AzureAnalysis(pairs, List.of(new AzureAnalysis.Page(text, null, null)));
     }
 
     private static AzureAnalysis.KeyValuePair pair(String key, String value, double confidence) {
-        return new AzureAnalysis.KeyValuePair(new AzureAnalysis.Text(key), new AzureAnalysis.Text(value), confidence);
+        return new AzureAnalysis.KeyValuePair(
+                new AzureAnalysis.Text(key, null, null), new AzureAnalysis.Text(value, null, null), confidence);
     }
 }

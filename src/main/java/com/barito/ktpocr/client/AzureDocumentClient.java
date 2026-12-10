@@ -1,5 +1,7 @@
-package com.barito.ktpocr;
+package com.barito.ktpocr.client;
 
+import com.barito.ktpocr.model.AzureAnalysis;
+import com.barito.ktpocr.model.OcrFailure;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,13 +26,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import static com.barito.ktpocr.OcrFailure.Kind.AZURE_FAILURE;
-import static com.barito.ktpocr.OcrFailure.Kind.AZURE_THROTTLED;
-import static com.barito.ktpocr.OcrFailure.Kind.AZURE_TIMEOUT;
-import static com.barito.ktpocr.OcrFailure.Kind.INVALID_IMAGE;
+import static com.barito.ktpocr.model.OcrFailure.Kind.AZURE_FAILURE;
+import static com.barito.ktpocr.model.OcrFailure.Kind.AZURE_THROTTLED;
+import static com.barito.ktpocr.model.OcrFailure.Kind.AZURE_TIMEOUT;
+import static com.barito.ktpocr.model.OcrFailure.Kind.INVALID_IMAGE;
 
 @Component
-final class AzureDocumentClient {
+public final class AzureDocumentClient {
 
     private static final Logger LOG = LoggerFactory.getLogger(AzureDocumentClient.class);
     private static final String MODEL_PATH = "/formrecognizer/documentModels/prebuilt-document";
@@ -61,7 +63,7 @@ final class AzureDocumentClient {
         this.timeout = Duration.ofMillis(timeoutMillis);
     }
 
-    AzureAnalysis analyze(byte[] image, String mediaType) {
+    public AzureAnalysis analyze(byte[] image, String mediaType) {
         long deadline = System.nanoTime() + timeout.toNanos();
         HttpRequest submit = request(endpoint.resolve(ANALYZE_PATH), deadline)
                 .header("Content-Type", mediaType)

@@ -1,4 +1,4 @@
-package com.barito.ktpocr;
+package com.barito.ktpocr.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
