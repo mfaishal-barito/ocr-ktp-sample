@@ -3,6 +3,7 @@ package com.barito.ktpocr.service;
 import com.barito.ktpocr.client.AzureDocumentClient;
 import com.barito.ktpocr.model.KtpFields;
 import com.barito.ktpocr.model.OcrFailure;
+import com.barito.ktpocr.model.OcrMethod;
 import com.barito.ktpocr.util.KtpImageValidator;
 import org.springframework.core.io.InputStreamSource;
 import org.springframework.stereotype.Service;
@@ -25,7 +26,7 @@ public final class KtpOcrService {
         this.mapper = mapper;
     }
 
-    public KtpFields extract(InputStreamSource file) {
+    public KtpFields extract(InputStreamSource file, OcrMethod method) {
         byte[] image;
         try (var input = file.getInputStream()) {
             image = input.readNBytes(MAX_IMAGE_BYTES + 1);
@@ -38,6 +39,7 @@ public final class KtpOcrService {
         } catch (IOException ex) {
             throw new OcrFailure(INVALID_IMAGE);
         }
-        return mapper.map(azure.analyze(image, KtpImageValidator.validatedMediaType(image)));
+        var analysis = azure.analyze(image, KtpImageValidator.validatedMediaType(image), method);
+        return mapper.map(analysis, method.usesStructuredId());
     }
 }

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -47,6 +49,20 @@ class KtpOcrApiTest {
               "keyValuePairs":[{"key":{"content":"NIK"},"value":{"content":"0000000000000001"},"confidence":0.99}],
               "pages":[{"lines":[{"content":"Nama: CONTOH SATU"}]}]
             }}
+            """;
+    private static final String LAYOUT_SUCCESS = """
+            {"status":"succeeded","analyzeResult":{"pages":[{"lines":[
+              {"content":"NIK: 0000000000000001"},{"content":"Nama: CONTOH SATU"}
+            ]}]}}
+            """;
+    private static final String ID_SUCCESS = """
+            {"status":"succeeded","analyzeResult":{"documents":[{
+              "docType":"idDocument.nationalIdentityCard","fields":{
+                "CountryRegion":{"valueCountryRegion":"IDN"},
+                "DocumentNumber":{"valueString":"0000000000000001"},
+                "FirstName":{"valueString":"CONTOH"},"LastName":{"valueString":"SATU"}
+              }
+            }]}}
             """;
     private static final Queue<Reply> SUBMISSIONS = new ConcurrentLinkedQueue<>();
     private static final Queue<Reply> POLLS = new ConcurrentLinkedQueue<>();
@@ -101,6 +117,69 @@ class KtpOcrApiTest {
         assertThat(output.getOut())
                 .contains("Azure Document Intelligence analyzeResult\n{", "  \"content\" : \"SYNTHETIC OCR CONTENT\"")
                 .doesNotContain(KEY);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "v3.1-document,formrecognizer,2023-07-31,prebuilt-document,false",
+            "v3.1-layout,formrecognizer,2023-07-31,prebuilt-layout,false",
+            "v3.1-id-document,formrecognizer,2023-07-31,prebuilt-idDocument,false",
+            "v4.0-layout-kv,documentintelligence,2024-11-30,prebuilt-layout,true",
+            "v4.0-id-document,documentintelligence,2024-11-30,prebuilt-idDocument,false"
+    })
+    void selectsAndPollsTheRequestedMethod(String method, String prefix, String version, String model,
+                                            boolean keyValuePairs) throws Exception {
+        String body = switch (method) {
+            case "v3.1-layout" -> LAYOUT_SUCCESS;
+            case "v3.1-id-document", "v4.0-id-document" -> ID_SUCCESS;
+            default -> SUCCESS;
+        };
+        POLLS.add(new Reply(200, body, Map.of()));
+
+        var response = upload(EXTRACT + "?method=" + method, "file", image("png"));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        var fields = json.readTree(response.body());
+        assertThat(fields.size()).isEqualTo(20);
+        assertThat(fields.path("nik").asString()).isEqualTo("0000000000000001");
+        assertThat(fields.path("nama").asString()).isEqualTo("CONTOH SATU");
+        String modelPath = "/" + prefix + "/documentModels/" + model;
+        String versionQuery = "api-version=" + version;
+        assertThat(CALLS).extracting(Call::path).containsExactly(
+                modelPath + ":analyze?" + versionQuery + (keyValuePairs ? "&features=keyValuePairs" : ""),
+                modelPath + "/analyzeResults/sample?" + versionQuery);
+    }
+
+    @Test
+    void appliesOneMethodToEveryImageInTheBatch() throws Exception {
+        POLLS.add(new Reply(200, SUCCESS, Map.of()));
+        POLLS.add(new Reply(200, SUCCESS, Map.of()));
+
+        var response = upload(EXTRACT + "/batch?method=v4.0-layout-kv", "files", image("png"), image("jpeg"));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        var items = json.readTree(response.body()).path("items");
+        assertThat(items.size()).isEqualTo(2);
+        assertThat(items.get(0).path("status").asInt()).isEqualTo(200);
+        assertThat(items.get(1).path("status").asInt()).isEqualTo(200);
+        String submit = "/documentintelligence/documentModels/prebuilt-layout:analyze"
+                + "?api-version=2024-11-30&features=keyValuePairs";
+        assertThat(CALLS.stream().filter(call -> call.method().equals("POST"))).extracting(Call::path)
+                .containsExactly(submit, submit);
+    }
+
+    @Test
+    void rejectsAnUnsupportedMethodOrWrongResultPath() throws Exception {
+        var image = image("png");
+        assertError(upload(EXTRACT + "?method=", "file", image), 400, "INVALID_REQUEST");
+        assertError(upload(EXTRACT + "?method=custom", "file", image), 400, "INVALID_REQUEST");
+        assertError(upload(EXTRACT + "/batch?method=v4.0-id-document&method=v4.0-id-document", "files", image),
+                400, "INVALID_REQUEST");
+        assertThat(CALLS).isEmpty();
+
+        SUBMISSIONS.add(new Reply(202, "", Map.of("Operation-Location", operationLocation())));
+        assertError(upload(EXTRACT + "?method=v4.0-id-document", "file", image), 502, "AZURE_FAILURE");
+        assertThat(CALLS).extracting(Call::method).containsExactly("POST");
     }
 
     @Test
@@ -244,7 +323,11 @@ class KtpOcrApiTest {
 
             Reply reply = call.method().equals("POST") ? SUBMISSIONS.poll() : POLLS.poll();
             if (reply == null && call.method().equals("POST")) {
-                reply = new Reply(202, "", Map.of("Operation-Location", operationLocation()));
+                var request = exchange.getRequestURI();
+                String model = request.getPath().split(":", 2)[0];
+                String version = request.getRawQuery().split("&", 2)[0];
+                String operation = azureEndpoint() + model + "/analyzeResults/sample?" + version;
+                reply = new Reply(202, "", Map.of("Operation-Location", operation));
             }
             if (reply == null) {
                 reply = new Reply(500, "{}", Map.of());

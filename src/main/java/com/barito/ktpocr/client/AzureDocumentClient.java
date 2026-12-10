@@ -2,6 +2,7 @@ package com.barito.ktpocr.client;
 
 import com.barito.ktpocr.model.AzureAnalysis;
 import com.barito.ktpocr.model.OcrFailure;
+import com.barito.ktpocr.model.OcrMethod;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,8 +36,6 @@ import static com.barito.ktpocr.model.OcrFailure.Kind.INVALID_IMAGE;
 public final class AzureDocumentClient {
 
     private static final Logger LOG = LoggerFactory.getLogger(AzureDocumentClient.class);
-    private static final String MODEL_PATH = "/formrecognizer/documentModels/prebuilt-document";
-    private static final String ANALYZE_PATH = MODEL_PATH + ":analyze?api-version=2023-07-31";
     private static final String KEY_HEADER = "Ocp-Apim-Subscription-Key";
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     private static final Set<String> INVALID_IMAGE_CODES = Set.of("InvalidContent", "InvalidContentDimensions");
@@ -63,9 +62,9 @@ public final class AzureDocumentClient {
         this.timeout = Duration.ofMillis(timeoutMillis);
     }
 
-    public AzureAnalysis analyze(byte[] image, String mediaType) {
+    public AzureAnalysis analyze(byte[] image, String mediaType, OcrMethod method) {
         long deadline = System.nanoTime() + timeout.toNanos();
-        HttpRequest submit = request(endpoint.resolve(ANALYZE_PATH), deadline)
+        HttpRequest submit = request(endpoint.resolve(method.analyzePath()), deadline)
                 .header("Content-Type", mediaType)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(image))
                 .build();
@@ -74,7 +73,7 @@ public final class AzureDocumentClient {
             throw rejected(response);
         }
 
-        URI operation = operationLocation(response);
+        URI operation = operationLocation(response, method);
         while (true) {
             waitToPoll(response, deadline);
             response = send(request(operation, deadline).GET().build(), deadline);
@@ -150,15 +149,18 @@ public final class AzureDocumentClient {
         }
     }
 
-    private URI operationLocation(HttpResponse<?> response) {
+    private URI operationLocation(HttpResponse<?> response, OcrMethod method) {
         try {
             URI operation = URI.create(response.headers().firstValue("Operation-Location").orElse(""));
+            String path = operation.getRawPath();
+            String expectedPrefix = method.resultPathPrefix();
             if (!endpoint.getScheme().equalsIgnoreCase(operation.getScheme())
                     || !endpoint.getHost().equalsIgnoreCase(operation.getHost())
                     || port(endpoint) != port(operation)
                     || operation.getRawUserInfo() != null
                     || operation.getRawFragment() != null
-                    || !operation.getPath().startsWith(MODEL_PATH + "/analyzeResults/")) {
+                    || path == null || !path.startsWith(expectedPrefix)
+                    || !path.substring(expectedPrefix.length()).matches("[A-Za-z0-9_-]+")) {
                 throw new OcrFailure(AZURE_FAILURE);
             }
             return operation;

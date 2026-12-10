@@ -3,9 +3,16 @@ package com.barito.ktpocr.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.List;
+import java.util.Map;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record AzureAnalysis(List<KeyValuePair> keyValuePairs, List<Page> pages) {
+public record AzureAnalysis(List<KeyValuePair> keyValuePairs, List<Page> pages, List<Document> documents) {
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Document(String docType, Map<String, DocumentField> fields) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record DocumentField(String content, String valueString, String valueDate, String valueCountryRegion) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record KeyValuePair(Text key, Text value, Double confidence) {}

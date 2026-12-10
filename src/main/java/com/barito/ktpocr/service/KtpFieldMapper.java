@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.barito.ktpocr.model.OcrFailure.Kind.KTP_UNREADABLE;
 import static com.barito.ktpocr.service.KtpFieldMapper.Field.*;
@@ -81,8 +82,10 @@ final class KtpFieldMapper {
     private static final Set<Field> KTP_LABELS = EnumSet.of(NIK, BIRTH, BLOOD, RT_RW, VALIDITY);
     private static final Set<Field> FOOTER_ADJACENT_FIELDS = EnumSet.of(OCCUPATION, NATIONALITY, VALIDITY);
     private static final Set<Field> DETACHED_FIELDS = EnumSet.of(SEX, BLOOD, OCCUPATION, NATIONALITY, VALIDITY);
+    private static final String NATIONAL_ID_TYPE = "idDocument.nationalIdentityCard";
+    private static final Set<String> INDONESIA = Set.of("ID", "IDN", "INDONESIA");
 
-    KtpFields map(AzureAnalysis analysis) {
+    KtpFields map(AzureAnalysis analysis, boolean useStructuredId) {
         Map<Field, String> values = new EnumMap<>(Field.class);
         Map<Field, String> lineValues = new EnumMap<>(Field.class);
         Set<Field> observed = EnumSet.noneOf(Field.class);
@@ -105,7 +108,11 @@ final class KtpFieldMapper {
         putIfReadable(values, ISSUE_DATE, footer.date());
 
         long markers = observed.stream().filter(KTP_LABELS::contains).count();
-        if (!values.containsKey(NIK) && (markers < 2 || values.isEmpty())) {
+        boolean readableKtp = values.containsKey(NIK) || (markers >= 2 && !values.isEmpty());
+        if (useStructuredId) {
+            readableKtp = readStructuredId(analysis.documents(), values, readableKtp);
+        }
+        if (!readableKtp) {
             throw new OcrFailure(KTP_UNREADABLE);
         }
         return new KtpFields(values.get(NIK), values.get(NAME), values.get(BIRTH_PLACE), values.get(BIRTH_DATE),
@@ -113,6 +120,90 @@ final class KtpFieldMapper {
                 values.get(VILLAGE), values.get(DISTRICT), values.get(CITY), values.get(PROVINCE),
                 values.get(RELIGION), values.get(MARITAL), values.get(OCCUPATION), values.get(NATIONALITY),
                 values.get(VALIDITY), values.get(ISSUE_PLACE), values.get(ISSUE_DATE));
+    }
+
+    private static boolean readStructuredId(List<AzureAnalysis.Document> documents, Map<Field, String> values,
+                                            boolean readableKtp) {
+        if (documents == null || documents.size() != 1) {
+            return readableKtp;
+        }
+        var document = documents.getFirst();
+        if (document == null || document.fields() == null) {
+            return readableKtp;
+        }
+        boolean nationalId = NATIONAL_ID_TYPE.equals(document.docType());
+        if (!nationalId && !"idDocument".equals(document.docType())) {
+            return readableKtp;
+        }
+        var fields = document.fields();
+        String country = structuredValue(fields, "CountryRegion");
+        boolean indonesian = country != null && INDONESIA.contains(country.toUpperCase(Locale.ROOT));
+        String nik = normalizedIdNumber(structuredValue(fields, "PersonalNumber"));
+        if (nik == null) {
+            nik = normalizedIdNumber(structuredValue(fields, "DocumentNumber"));
+        }
+        String printedNik = values.get(NIK);
+        if ((country != null && !indonesian) || (printedNik != null && nik != null && !printedNik.equals(nik))) {
+            return readableKtp;
+        }
+        if (!readableKtp && !(nationalId && indonesian && nik != null)) {
+            return false;
+        }
+
+        putIfReadable(values, NIK, nik);
+        String name = Stream.of("FirstName", "MiddleName", "LastName")
+                .map(field -> structuredValue(fields, field)).filter(value -> value != null)
+                .collect(Collectors.joining(" "));
+        var sex = structuredValue(fields, "Sex");
+        if (sex != null) {
+            sex = switch (sex.toUpperCase(Locale.ROOT)) {
+                case "M", "MALE" -> "LAKI-LAKI";
+                case "F", "FEMALE" -> "PEREMPUAN";
+                default -> sex;
+            };
+        }
+        var nationality = structuredValue(fields, "Nationality");
+        if (nationality != null) {
+            String normalized = nationality.toUpperCase(Locale.ROOT);
+            if (INDONESIA.contains(normalized) || "WNI".equals(normalized)) {
+                putIfReadable(values, NATIONALITY, "WNI");
+            } else if ("WNA".equals(normalized)) {
+                putIfReadable(values, NATIONALITY, "WNA");
+            }
+        }
+        fillFromId(values, NAME, name);
+        fillFromId(values, BIRTH_PLACE, structuredValue(fields, "PlaceOfBirth"));
+        fillFromId(values, BIRTH_DATE, structuredValue(fields, "DateOfBirth"));
+        fillFromId(values, SEX, sex);
+        fillFromId(values, ADDRESS, structuredValue(fields, "Address"));
+        fillFromId(values, ISSUE_PLACE, structuredValue(fields, "PlaceOfIssue"));
+        fillFromId(values, ISSUE_DATE, structuredValue(fields, "DateOfIssue"));
+        fillFromId(values, VALIDITY, structuredValue(fields, "DateOfExpiration"));
+        return true;
+    }
+
+    private static String structuredValue(Map<String, AzureAnalysis.DocumentField> fields, String key) {
+        var field = fields.get(key);
+        if (field == null) {
+            return null;
+        }
+        return Stream.of(field.valueString(), field.valueDate(), field.valueCountryRegion(), field.content())
+                .filter(value -> value != null && !value.isBlank()).findFirst().map(String::strip).orElse(null);
+    }
+
+    private static String normalizedIdNumber(String value) {
+        if (value == null) {
+            return null;
+        }
+        return normalizeValue(new LabeledValue(NIK, value)).stream().findFirst().map(LabeledValue::value).orElse(null);
+    }
+
+    private static void fillFromId(Map<Field, String> values, Field field, String value) {
+        if (value != null && !values.containsKey(field)) {
+            for (var normalized : normalizeValue(new LabeledValue(field, value))) {
+                putIfReadable(values, normalized.field(), normalized.value());
+            }
+        }
     }
 
     private static void readPairs(List<AzureAnalysis.KeyValuePair> pairs, Map<Field, String> values,

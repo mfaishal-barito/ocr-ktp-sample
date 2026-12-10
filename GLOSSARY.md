@@ -18,3 +18,7 @@ A **KTP extraction** from a recognizably KTP-like image with one or more unreada
 
 **Batch extraction**  
 A group of **KTP extractions** for separately supplied card images, with an outcome for each image in the order received.
+
+**OCR method** is the Azure API version, analysis model, and features used for a **KTP extraction**.
+
+**Ground truth** is the set of field values and confirmed absences transcribed from a **KTP** image for comparison with a **KTP extraction**.

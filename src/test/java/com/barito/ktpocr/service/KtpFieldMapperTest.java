@@ -16,6 +16,51 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class KtpFieldMapperTest {
 
     private final KtpFieldMapper mapper = new KtpFieldMapper();
+    private final JsonMapper json = JsonMapper.builder().build();
+
+    @Test
+    void fillsGapsFromOneCompatibleIdDocument() {
+        var result = mapper.map(json.readValue("""
+                {"pages":[{"lines":[{"content":"NIK: 0000000000000001"},{"content":"Nama: NAMA CETAK"}]}],
+                 "documents":[{"docType":"idDocument","fields":{
+                   "FirstName":{"valueString":"NAMA MODEL"},
+                   "DocumentNumber":{"valueString":"0000000000000001"},
+                   "DateOfBirth":{"valueDate":"1980-03-14","content":"14-03-1980"},
+                   "Sex":{"valueString":"F"}, "Nationality":{"valueCountryRegion":"IDN"},
+                   "Address":{"content":"JALAN CONTOH 1","valueAddress":{"road":"JALAN CONTOH"}},
+                   "DateOfIssue":{"content":"21-01-2020"}, "DateOfExpiration":{"content":"SEUMUR HIDUP"}
+                 }}]}
+                """, AzureAnalysis.class), true);
+
+        assertThat(result.nama()).isEqualTo("NAMA CETAK");
+        assertThat(result.tanggalLahir()).isEqualTo("1980-03-14");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+        assertThat(result.kewarganegaraan()).isEqualTo("WNI");
+        assertThat(result.alamat()).isEqualTo("JALAN CONTOH 1");
+        assertThat(result.tanggalTerbit()).isEqualTo("2020-01-21");
+        assertThat(result.berlakuHingga()).isEqualTo("SEUMUR HIDUP");
+    }
+
+    @Test
+    void requiresAnIndonesianNationalIdAndValidNumberWhenKtpTextIsSparse() {
+        String nationalId = """
+                {"documents":[{"docType":"idDocument.nationalIdentityCard","fields":{
+                  "CountryRegion":{"valueCountryRegion":"IDN"},
+                  "PersonalNumber":{"content":"-"},
+                  "DocumentNumber":{"valueString":"0000000000000001"}
+                }}]}
+                """;
+        var analysis = json.readValue(nationalId, AzureAnalysis.class);
+        assertThat(mapper.map(analysis, true).nik()).isEqualTo("0000000000000001");
+        assertThatThrownBy(() -> mapper.map(analysis, false)).isInstanceOf(OcrFailure.class);
+        for (String other : List.of(nationalId.replace("IDN", "USA"),
+                nationalId.replace("nationalIdentityCard", "passport"),
+                nationalId.replace("0000000000000001", "000000000000000X"))) {
+            assertThatThrownBy(() -> mapper.map(json.readValue(other, AzureAnalysis.class), true))
+                    .isInstanceOfSatisfying(OcrFailure.class,
+                            failure -> assertThat(failure.kind()).isEqualTo(KTP_UNREADABLE));
+        }
+    }
 
     @Test
     void mapsKtpTextAndPrefersTheBestPairForEachField() {
@@ -27,7 +72,7 @@ class KtpFieldMapperTest {
                 "Alamat:", "JALAN CONTOH 1", "RT/RW: 002/003", "Kel/Desa: DESA CONTOH",
                 "Kecamatan: KECAMATAN CONTOH", "Agama: ISLAM", "Status Perkawinan: BELUM KAWIN",
                 "Pekerjaan: PELAJAR", "Kewarganegaraan: WNI", "Berlaku Hingga: SEUMUR HIDUP",
-                "KOTA CONTOH", "21-01-2020"));
+                "KOTA CONTOH", "21-01-2020"), false);
 
         assertThat(result).isEqualTo(new KtpFields("0000000000000001", "CONTOH SATU", "KOTA CONTOH",
                 "1990-02-04", "PEREMPUAN", "A", "JALAN CONTOH 1", "001", "003", "DESA CONTOH",
@@ -39,7 +84,7 @@ class KtpFieldMapperTest {
     void leavesUnreadableFieldsNullAndNormalizesNumericValidity() {
         var result = mapper.map(analysis(List.of(pair("NIK", "000000000000000O", 0.9)),
                 "Nama: CONTOH DUA", "Tempat, Tgl Lahir: KOTA CONTOH, 30-02-1990",
-                "Gol. Darah: -", "Berlaku Hingga: 15/10/2029"));
+                "Gol. Darah: -", "Berlaku Hingga: 15/10/2029"), false);
 
         assertThat(result.nik()).isNull();
         assertThat(result.nama()).isEqualTo("CONTOH DUA");
@@ -51,10 +96,10 @@ class KtpFieldMapperTest {
 
     @Test
     void rejectsUnrelatedTextAndUnlabeledNumbers() {
-        assertThatThrownBy(() -> mapper.map(analysis(null, "Nama: NAMA CONTOH", "0000000000000001")))
+        assertThatThrownBy(() -> mapper.map(analysis(null, "Nama: NAMA CONTOH", "0000000000000001"), false))
                 .isInstanceOfSatisfying(OcrFailure.class,
                         failure -> assertThat(failure.kind()).isEqualTo(KTP_UNREADABLE));
-        assertThatThrownBy(() -> mapper.map(analysis(null, "NIK:", "Gol. Darah: -")))
+        assertThatThrownBy(() -> mapper.map(analysis(null, "NIK:", "Gol. Darah: -"), false))
                 .isInstanceOfSatisfying(OcrFailure.class,
                         failure -> assertThat(failure.kind()).isEqualTo(KTP_UNREADABLE));
     }
@@ -172,19 +217,19 @@ class KtpFieldMapperTest {
     void leavesSexAndBloodTypeEmptyWhenTheTextIsAnUnrelatedValue() {
         var result = mapper.map(analysis(List.of(pair("Jenis kelamin", "CONTOH WARGA", 0.99),
                 pair("Gol. Darah", "ISLAM", 0.99)), "NIK: 0000000000000002", "Jenis Kelamin:",
-                "CONTOH WARGA", "Gol. Darah: ISLAM"));
+                "CONTOH WARGA", "Gol. Darah: ISLAM"), false);
 
         assertThat(result.jenisKelamin()).isNull();
         assertThat(result.golonganDarah()).isNull();
     }
 
     private KtpFields mapAzure(String json) {
-        return mapper.map(JsonMapper.builder().build().readValue(json, AzureAnalysis.class));
+        return mapper.map(this.json.readValue(json, AzureAnalysis.class), false);
     }
 
     private static AzureAnalysis analysis(List<AzureAnalysis.KeyValuePair> pairs, String... lines) {
         var text = Arrays.stream(lines).map(line -> new AzureAnalysis.Text(line, null, null)).toList();
-        return new AzureAnalysis(pairs, List.of(new AzureAnalysis.Page(text, null, null)));
+        return new AzureAnalysis(pairs, List.of(new AzureAnalysis.Page(text, null, null)), null);
     }
 
     private static AzureAnalysis.KeyValuePair pair(String key, String value, double confidence) {

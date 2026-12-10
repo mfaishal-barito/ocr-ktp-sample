@@ -1,6 +1,6 @@
 # Indonesian KTP OCR
 
-A local Spring Boot 4 API for extracting printed fields from the front of an Indonesian KTP. It sends each image to Azure Document Intelligence v3.1 (`2023-07-31`) using `prebuilt-document`. You need Java 21 and Maven to run the app, and an Azure subscription and the Azure CLI for the live demo.
+A local Spring Boot 4 API for extracting printed fields from the front of an Indonesian KTP. It supports five Azure Document Intelligence methods and defaults to v3.1 `prebuilt-document`. You need Java 21 and Maven to run the app, and an Azure subscription and the Azure CLI for the live demo.
 
 ## Create an Azure Document Intelligence resource
 
@@ -82,6 +82,18 @@ curl.exe --fail-with-body -sS -F 'files=@target/demo/ktp-contoh-1.png' `
 
 Use one front-side JPEG or PNG per file, up to 4,000,000 bytes per image. Batch requests accept one to five files. Both endpoints wait for extraction. A batch processes its images sequentially, with an Azure analysis timeout of 20 seconds per image.
 
+Pass `?method=v4.0-layout-kv` on either route to select the v4.0 layout method, or use any of the values below. A batch uses the selected method for every image.
+
+| `method` | Azure API version | Model | Features |
+| --- | --- | --- | --- |
+| `v3.1-document` (default) | `2023-07-31` | `prebuilt-document` | |
+| `v3.1-layout` | `2023-07-31` | `prebuilt-layout` | |
+| `v3.1-id-document` | `2023-07-31` | `prebuilt-idDocument` | |
+| `v4.0-layout-kv` | `2024-11-30` | `prebuilt-layout` | `keyValuePairs` |
+| `v4.0-id-document` | `2024-11-30` | `prebuilt-idDocument` | |
+
+Both ID methods can use structured fields from the same Azure response to fill gaps in the KTP extraction. Azure documents broader identity card coverage in v4.0. [Azure ID model documentation](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/prebuilt/id-document?view=doc-intel-4.0.0)
+
 The single endpoint returns this field structure on HTTP `200`. All fields are nullable strings. Dates use `YYYY-MM-DD`, and `berlakuHingga` can also be `SEUMUR HIDUP`.
 
 ```json
@@ -113,7 +125,7 @@ A valid batch returns HTTP `200` with an `items` array in upload order. Each ite
 
 | Status | Code | Meaning |
 | --- | --- | --- |
-| `400` | `INVALID_REQUEST`, `INVALID_IMAGE` | Multipart parts are missing or out of bounds, or the image is empty, invalid, or outside Azure's pixel limits. |
+| `400` | `INVALID_REQUEST`, `INVALID_IMAGE` | The selected method is blank, repeated, or unknown, the multipart parts are missing or out of bounds, or the image is empty, invalid, or outside Azure's pixel limits. |
 | `413` | `IMAGE_TOO_LARGE`, `REQUEST_TOO_LARGE` | A file exceeds 4,000,000 bytes or the multipart request exceeds 21 MiB. |
 | `415` | `UNSUPPORTED_FORMAT`, `UNSUPPORTED_REQUEST_TYPE` | The file format or request content type is unsupported. |
 | `422` | `KTP_UNREADABLE` | The OCR output has too few readable KTP fields or labels. |
@@ -121,10 +133,25 @@ A valid batch returns HTTP `200` with an `items` array in upload order. Each ite
 | `503` | `AZURE_THROTTLED` | Azure rate limited the request. |
 | `504` | `AZURE_TIMEOUT` | Azure analysis exceeded the image deadline. |
 
+## Compare KTP extraction accuracy
+
+Start the app with the configured Azure resource and leave raw OCR debug logging disabled. In a second terminal, run the benchmark with Python 3.
+
+```powershell
+python samples/benchmark_ktp.py --report samples/benchmark-results.json
+```
+
+The script reads `samples/ground_truth.json`, then submits each listed image to all five methods through the local API. The answer key is a JSON object keyed by image filename, with expected `KtpFields` values under each filename. Use strings for printed values, ISO dates, and `null` for confirmed absences. Omit fields you cannot verify. The images, answer key, and report in `samples/` are Git-ignored.
+
+Accuracy is the number of matching fields divided by the number of fields with a verified value. Text comparison ignores case and collapses whitespace. Punctuation, date strings, NIK, RT, and RW must match exactly. Failed requests count as missed fields. The script prints per-card scores and errors. The optional JSON report includes per-field counts and unexpected values for fields marked absent, expressed as outcome counts.
+
+Use `--pause-seconds 12` to space uploads if Azure throttles the run. Use `--base-url` to point to a different app address or `--ground-truth` to use another answer key. Keep the images beside the answer key. The script exits with `1` when a request fails for a reason other than `KTP_UNREADABLE`, and with `2` if it cannot read its inputs or write the report.
+
 ## Run the tests
 
 ```powershell
 mvn verify
+python -B -m unittest discover -s src/test/python
 ```
 
 The tests use generated images and a local Azure stub. They require no Azure credentials.

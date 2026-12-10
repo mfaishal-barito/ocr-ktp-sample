@@ -6,4 +6,6 @@
 *.iml
 .env
 .env.*
-/samples
+/samples/*
+!/samples/benchmark_ktp.py
+/src/test/python/__pycache__/
