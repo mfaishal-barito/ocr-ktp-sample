@@ -1,0 +1,130 @@
+# Indonesian KTP OCR
+
+A local Spring Boot 4 API for extracting printed fields from the front of an Indonesian KTP. It sends each image to Azure Document Intelligence v3.1 (`2023-07-31`) using `prebuilt-document`. You need Java 21 and Maven to run the app, and an Azure subscription and the Azure CLI for the live demo.
+
+## Create an Azure Document Intelligence resource
+
+Run the following in PowerShell. Pick a subscription from the table and use its ID in the next block.
+
+```powershell
+az login --output none
+az account list --query "[?state=='Enabled'].{Name:name,Id:id}" --output table
+```
+
+The example uses Southeast Asia and the `F0` free tier. If the SKU check fails, choose another region or look for an existing `F0` account in your subscription. [Azure CLI account commands](https://learn.microsoft.com/en-us/cli/azure/cognitiveservices/account)
+
+```powershell
+$subscription = '1330399f-469f-4706-acbf-3beef6cf7322'
+$location = 'eastus'
+$resourceGroup = 'poc-manulife-lms'
+$suffix = [guid]::NewGuid().ToString('N').Substring(0, 10)
+$account = "ktp-ocr-$suffix"
+
+$freeSku = az cognitiveservices account list-skus --kind FormRecognizer --location $location --subscription $subscription --query "[?name=='F0'].name" --output tsv
+if ($LASTEXITCODE -ne 0 -or $freeSku -notcontains 'F0') { throw 'Could not verify F0 in this region.' }
+
+az group create --name $resourceGroup --location $location --subscription $subscription --output none
+if ($LASTEXITCODE -ne 0) { throw 'Could not create the resource group.' }
+
+az cognitiveservices account create --name $account --resource-group $resourceGroup --kind FormRecognizer --sku F0 --location $location --custom-domain $account --subscription $subscription --yes --output none
+if ($LASTEXITCODE -ne 0) { throw 'Could not create the F0 Document Intelligence account.' }
+```
+
+If Azure reports an unregistered provider, use `az provider register --namespace Microsoft.CognitiveServices --subscription $subscription --wait`, then retry. If Azure reports that the subscription already has an F0 account, list your accounts and set `$account` and `$resourceGroup` to the existing resource before continuing.
+
+```powershell
+az cognitiveservices account list --subscription $subscription --query "[?kind=='FormRecognizer' && sku.name=='F0'].{Account:name,Group:resourceGroup,Region:location}" --output table
+```
+
+Set the endpoint and key in the current PowerShell session, then start the app in that session. The key assignment keeps the key out of terminal output.
+
+```powershell
+$env:AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = az cognitiveservices account show --name $account --resource-group $resourceGroup --subscription $subscription --query properties.endpoint --output tsv
+if ($LASTEXITCODE -ne 0 -or -not $env:AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT) { throw 'Endpoint lookup failed.' }
+
+$env:AZURE_DOCUMENT_INTELLIGENCE_KEY = az cognitiveservices account keys list --name $account --resource-group $resourceGroup --subscription $subscription --query key1 --output tsv
+if ($LASTEXITCODE -ne 0 -or -not $env:AZURE_DOCUMENT_INTELLIGENCE_KEY) { throw 'Key lookup failed.' }
+
+mvn spring-boot:run
+```
+
+## Run and debug in VS Code
+
+Open the project folder and install the recommended Extension Pack for Java if prompted. Create a `.env` file next to `pom.xml` and add the Azure endpoint and key from the setup above. Git ignores `.env`.
+
+```dotenv
+AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT=https://your-resource.cognitiveservices.azure.com/
+AZURE_DOCUMENT_INTELLIGENCE_KEY=your-resource-key
+```
+
+Select **KTP OCR API** in **Run and Debug**. Press **F5** to debug or **Ctrl+F5** to run. The app logs appear in the integrated terminal. [VS Code Java debugging](https://code.visualstudio.com/docs/java/java-debugging)
+
+The VS Code launch configuration prints each successful Azure `analyzeResult` as indented JSON at `DEBUG` level. Use synthetic KTP images when inspecting the log because the result contains recognized card details. To enable the same output with Maven, run this in the PowerShell session where you set the Azure endpoint and key.
+
+```powershell
+mvn spring-boot:run '-Dspring-boot.run.arguments=--logging.level.com.barito.ktpocr.AzureDocumentClient=DEBUG'
+```
+
+## Try the API
+
+In a second PowerShell session in this directory, generate two synthetic KTP images and submit them. The app listens on `127.0.0.1:8080`. Azure can retain submitted images and analysis results temporarily, so use the synthetic samples for this demo. [Azure Document Intelligence data and privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/document-intelligence/data-privacy-security)
+
+```powershell
+.\scripts\New-SampleKtp.ps1
+
+curl.exe --fail-with-body -sS -F 'file=@target/demo/ktp-contoh-1.png' `
+    http://127.0.0.1:8080/api/v1/ktp/extract
+
+curl.exe --fail-with-body -sS -F 'files=@target/demo/ktp-contoh-1.png' `
+    -F 'files=@target/demo/ktp-contoh-2.png' `
+    http://127.0.0.1:8080/api/v1/ktp/extract/batch
+```
+
+Use one front-side JPEG or PNG per file, up to 4,000,000 bytes per image. Batch requests accept one to five files. Both endpoints wait for extraction. A batch processes its images sequentially, with an Azure analysis timeout of 20 seconds per image.
+
+The single endpoint returns this field structure on HTTP `200`. All fields are nullable strings. Dates use `YYYY-MM-DD`, and `berlakuHingga` can also be `SEUMUR HIDUP`.
+
+```json
+{
+  "nik": "0000000000000001",
+  "nama": "CONTOH SATU",
+  "tempatLahir": "KOTA CONTOH",
+  "tanggalLahir": "1990-02-04",
+  "jenisKelamin": "PEREMPUAN",
+  "golonganDarah": null,
+  "alamat": "JALAN CONTOH 1",
+  "rt": "001",
+  "rw": "002",
+  "kelurahanDesa": "DESA CONTOH",
+  "kecamatan": "KECAMATAN CONTOH",
+  "kabupatenKota": "KOTA CONTOH",
+  "provinsi": "CONTOH",
+  "agama": "ISLAM",
+  "statusPerkawinan": "BELUM KAWIN",
+  "pekerjaan": "PELAJAR",
+  "kewarganegaraan": "WNI",
+  "berlakuHingga": "SEUMUR HIDUP",
+  "tempatTerbit": "KOTA CONTOH",
+  "tanggalTerbit": "2020-01-21"
+}
+```
+
+A valid batch returns HTTP `200` with an `items` array in upload order. Each item includes a zero-based `index` and `status`. A successful item includes `data` with the same fields as the single endpoint. A failed item includes an `error` object with `code` and `message`. Single-image and request-level failures return that error object directly.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| `400` | `INVALID_REQUEST`, `INVALID_IMAGE` | Multipart parts are missing or out of bounds, or the image is empty, invalid, or outside Azure's pixel limits. |
+| `413` | `IMAGE_TOO_LARGE`, `REQUEST_TOO_LARGE` | A file exceeds 4,000,000 bytes or the multipart request exceeds 21 MiB. |
+| `415` | `UNSUPPORTED_FORMAT`, `UNSUPPORTED_REQUEST_TYPE` | The file format or request content type is unsupported. |
+| `422` | `KTP_UNREADABLE` | The OCR output has too few readable KTP fields or labels. |
+| `502` | `AZURE_FAILURE` | Azure returned an unexpected or unsuccessful response. |
+| `503` | `AZURE_THROTTLED` | Azure rate limited the request. |
+| `504` | `AZURE_TIMEOUT` | Azure analysis exceeded the image deadline. |
+
+## Run the tests
+
+```powershell
+mvn verify
+```
+
+The tests use generated images and a local Azure stub. They require no Azure credentials.

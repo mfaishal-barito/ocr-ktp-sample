@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "java",
+            "name": "KTP OCR API",
+            "request": "launch",
+            "mainClass": "com.barito.ktpocr.KtpOcrApplication",
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "args": ["--logging.level.com.barito.ktpocr.AzureDocumentClient=DEBUG"],
+            "console": "integratedTerminal"
+        }
+    ]
+}
