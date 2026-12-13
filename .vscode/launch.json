@@ -8,7 +8,7 @@
             "mainClass": "com.barito.ktpocr.KtpOcrApplication",
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/.env",
-            "args": ["--logging.level.com.barito.ktpocr.client.AzureDocumentClient=DEBUG"],
+            // "args": ["--logging.level.com.barito.ktpocr.client.AzureDocumentClient=DEBUG"],
             "console": "integratedTerminal"
         }
     ]

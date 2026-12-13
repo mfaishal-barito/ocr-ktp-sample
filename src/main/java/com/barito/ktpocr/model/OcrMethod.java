@@ -8,14 +8,15 @@ public enum OcrMethod {
     V40_ID_DOCUMENT("v4.0-id-document", "prebuilt-idDocument", true, false);
 
     private final String parameter;
-    private final String modelPath;
-    private final String analyzePath;
+    private final String modelId;
+    private final boolean documentIntelligence;
+    private final boolean keyValuePairs;
 
-    OcrMethod(String parameter, String modelId, boolean v4, boolean keyValuePairs) {
+    OcrMethod(String parameter, String modelId, boolean documentIntelligence, boolean keyValuePairs) {
         this.parameter = parameter;
-        this.modelPath = (v4 ? "/documentintelligence" : "/formrecognizer") + "/documentModels/" + modelId;
-        this.analyzePath = modelPath + ":analyze?api-version=" + (v4 ? "2024-11-30" : "2023-07-31")
-                + (keyValuePairs ? "&features=keyValuePairs" : "");
+        this.modelId = modelId;
+        this.documentIntelligence = documentIntelligence;
+        this.keyValuePairs = keyValuePairs;
     }
 
     public static OcrMethod fromParameter(String[] parameters) {
@@ -32,12 +33,21 @@ public enum OcrMethod {
         throw new OcrFailure(OcrFailure.Kind.INVALID_REQUEST);
     }
 
-    public String analyzePath() {
-        return analyzePath;
+    public String modelId() {
+        return modelId;
+    }
+
+    public boolean usesDocumentIntelligence() {
+        return documentIntelligence;
+    }
+
+    public boolean requestsKeyValuePairs() {
+        return keyValuePairs;
     }
 
     public String resultPathPrefix() {
-        return modelPath + "/analyzeResults/";
+        String servicePath = documentIntelligence ? "/documentintelligence" : "/formrecognizer";
+        return servicePath + "/documentModels/" + modelId + "/analyzeResults/";
     }
 
     public boolean usesStructuredId() {

@@ -1,11 +1,13 @@
+import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -44,6 +46,8 @@ class KtpBenchmarkTest(unittest.TestCase):
         with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             source = Path(directory)
             answer_key = source / "ground_truth.json"
+            json_report = source / "report.json"
+            csv_summary = source / "summary.csv"
             labels = {"nama": "CONTOH SATU", "nik": "0000000000000001", "rt": "001",
                       "alamat": "JL CONTOH", "agama": None, "rw": "000", "berlakuHingga": "SEUMUR HIDUP",
                       "tanggalTerbit": "2020-02-01"}
@@ -53,13 +57,31 @@ class KtpBenchmarkTest(unittest.TestCase):
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
-                with patch.object(benchmark_ktp, "sleep") as wait:
-                    report = benchmark_ktp.benchmark(f"http://127.0.0.1:{server.server_port}",
-                                                     benchmark_ktp.read_samples(answer_key), pause_seconds=12)
-                    self.assertEqual(wait.call_count, 9)
+                arguments = [
+                    str(script), "--base-url", f"http://127.0.0.1:{server.server_port}",
+                    "--ground-truth", str(answer_key),
+                    "--report", str(json_report), "--csv", str(csv_summary),
+                ]
+                with patch("sys.argv", arguments), patch("sys.stdout", new_callable=StringIO), \
+                        patch("sys.stderr", new_callable=StringIO) as progress, \
+                        patch.object(benchmark_ktp, "sleep") as wait:
+                    self.assertEqual(benchmark_ktp.main(), 1)
+                    self.assertEqual(wait.call_args_list, [call(12)] * 9)
+                report = json.loads(json_report.read_text(encoding="utf-8"))
+                with csv_summary.open(encoding="utf-8", newline="") as output:
+                    rows = list(csv.DictReader(output))
             finally:
                 server.shutdown()
                 thread.join()
+
+        progress_lines = progress.getvalue().splitlines()
+        self.assertEqual([line.split()[0] for line in progress_lines if line.startswith("[")],
+                         [f"[{number}/10]" for number in range(1, 11)])
+        self.assertEqual(progress_lines[:2], ["[1/10] v3.1-document | ktp (1).png | Uploading", "  HTTP 200"])
+        self.assertEqual(progress_lines[-2:], [
+            "[10/10] v4.0-id-document | ktp (2).jpg | Uploading in 12s",
+            "  AZURE_THROTTLED",
+        ])
 
         self.assertEqual([method for _, method, _ in calls],
                          [method for method in benchmark_ktp.METHODS for _ in range(2)])
@@ -85,6 +107,30 @@ class KtpBenchmarkTest(unittest.TestCase):
         self.assertEqual(throttled["unobserved_absences"], 1)
         self.assertFalse(report["complete"])
         self.assertNotIn("CONTOH SATU", json.dumps(report))
+
+        self.assertEqual([row["ktp_image"] for row in rows], ["ktp (1).png", "ktp (2).jpg"])
+        for row in rows:
+            self.assertEqual(row["labeled_fields"], "7")
+            for method in benchmark_ktp.METHODS:
+                score = methods[method]["cards"][row["ktp_image"]]
+                self.assertEqual(row[f"{method}_correct_fields"], str(score["correct"]))
+                self.assertEqual(row[f"{method}_accuracy_pct"], f"{100 * score['correct'] / 7:.1f}")
+
+    def test_rejects_csv_paths_that_collide_with_inputs_or_json_report(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory)
+            answer_key = source / "ground_truth.json"
+            image = source / "ktp.png"
+            report = source / "report.json"
+            answer_key.write_text('{"ktp.png": {"nama": "CONTOH SATU"}}', encoding="utf-8")
+            image.write_bytes(b"SYNTHETIC-PNG")
+            arguments = [str(script), "--ground-truth", str(answer_key), "--report", str(report)]
+
+            for output in (answer_key, image, report):
+                with self.subTest(output=output), patch("sys.argv", [*arguments, "--csv", str(output)]), \
+                        patch("sys.stderr", new_callable=StringIO), patch.object(benchmark_ktp, "benchmark") as run:
+                    self.assertEqual(benchmark_ktp.main(), 2)
+                    run.assert_not_called()
 
 
 if __name__ == "__main__":

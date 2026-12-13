@@ -1,5 +1,6 @@
 import argparse
 from collections import Counter
+import csv
 from http.client import HTTPException
 import json
 from math import isfinite
@@ -118,17 +119,28 @@ def totals(counts):
     }
 
 
-def benchmark(base_url, samples, pause_seconds=0):
+def benchmark(base_url, samples, pause_seconds=0, *, progress=None):
     results = {}
     complete = True
+    total_requests = len(METHODS) * len(samples) if progress is not None else 0
+    request_number = 0
     for method in METHODS:
         by_field = {field: Counter() for field in FIELDS}
         by_card = {}
         counts = Counter()
         for filename, image, media_type, labels in samples:
-            if pause_seconds and (results or by_card):
-                sleep(pause_seconds)
+            request_number += 1
+            delay = pause_seconds if request_number > 1 else 0
+            if progress is not None:
+                activity = f"Uploading in {delay:g}s" if delay else "Uploading"
+                print(f"[{request_number}/{total_requests}] {method} | {filename} | {activity}",
+                      file=progress, flush=True)
+            if delay:
+                sleep(delay)
             fields, status, error = extract(base_url, method, image, media_type)
+            if progress is not None:
+                outcome = error or f"HTTP {status}"
+                print(f"  {outcome}", file=progress, flush=True)
             complete = complete and error in (None, "KTP_UNREADABLE")
             outcomes = {field: compare(field, expected, fields.get(field), error is not None)
                         for field, expected in labels.items()}
@@ -155,27 +167,53 @@ def print_summary(report):
         print("Benchmark incomplete due to request failures.")
 
 
+def write_csv_summary(path, report):
+    methods = report["methods"]
+    cards_by_method = [result["cards"] for result in methods.values()]
+    header = ["ktp_image", "labeled_fields"]
+    for method in methods:
+        header.extend([f"{method}_correct_fields", f"{method}_accuracy_pct"])
+
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(header)
+        for filename, card in cards_by_method[0].items():
+            labeled = card["labeled"]
+            row = [filename, labeled]
+            for method_cards in cards_by_method:
+                correct = method_cards[filename]["correct"]
+                row.extend([correct, f"{100 * correct / labeled:.1f}"])
+            writer.writerow(row)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare KTP extraction fields across the five Azure methods.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080", help="KTP API base URL")
     parser.add_argument("--ground-truth", type=Path, default=Path(__file__).with_name("ground_truth.json"),
                         help="JSON answer key next to the sample images")
     parser.add_argument("--report", type=Path, help="Write detailed counts to this JSON file")
-    parser.add_argument("--pause-seconds", type=float, default=0, help="Wait this long between uploads")
+    parser.add_argument("--csv", type=Path, help="Write per-KTP scores to this CSV file")
+    parser.add_argument("--pause-seconds", type=float, default=12,
+                        help="Seconds to wait between uploads (default: %(default)s)")
     args = parser.parse_args()
     if not isfinite(args.pause_seconds) or args.pause_seconds < 0:
         parser.error("--pause-seconds must be a finite nonnegative number")
 
     try:
         samples = read_samples(args.ground_truth)
-        if args.report and args.report.resolve() in {
-                args.ground_truth.resolve(),
-                *((args.ground_truth.parent / filename).resolve() for filename, *_ in samples)}:
-            raise ValueError("Choose a report path separate from the answer key and sample images.")
-        report = benchmark(args.base_url, samples, args.pause_seconds)
+        inputs = {args.ground_truth.resolve(),
+                  *((args.ground_truth.parent / filename).resolve() for filename, *_ in samples)}
+        outputs = [path.resolve() for path in (args.report, args.csv) if path is not None]
+        if inputs.intersection(outputs):
+            raise ValueError("Choose output paths separate from the answer key and sample images.")
+        if len(outputs) != len(set(outputs)):
+            raise ValueError("Choose different paths for the JSON report and CSV summary.")
+        report = benchmark(args.base_url, samples, args.pause_seconds, progress=sys.stderr)
         print_summary(report)
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if args.csv:
+            write_csv_summary(args.csv, report)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
