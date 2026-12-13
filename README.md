@@ -155,6 +155,25 @@ Start the revised build with `--ktp.benchmark.replay-dir=target/ocr-capture` and
 
 Captures can contain identity data. Keep them local and Git-ignored, and keep raw OCR logging disabled. Use the 10-card set for development and a separate labeled set for rollout evaluation.
 
+### Export benchmark graphs and detailed CSVs
+
+Run the exporter from the repository root with two saved `--report` JSON files. The baseline and revised reports must evaluate the same methods, images, and fields with the same expected field presence. The exporter runs offline. Install Matplotlib once with `python -m pip install matplotlib`.
+
+```powershell
+python -m samples.benchmark_report --baseline target/ocr-baseline-matrix.json --revised target/ocr-revised-matrix.json --dataset "Development set (10 cards)" --output-dir target/benchmark-report/development
+python -m samples.benchmark_report --baseline target/ocr-holdout-20261213/baseline.json --revised target/ocr-holdout-20261213/revised.json --dataset "Holdout set (9 cards)" --output-dir target/benchmark-report/holdout
+```
+
+| File | Contents |
+| --- | --- |
+| `accuracy.png` | Baseline and revised accuracy bars, ranked by revised score, with verified counts and percentage-point changes. |
+| `field-deltas.png` | Accuracy change by field and method. `n` is the verified field count. `N/A` marks a field with zero verified values. |
+| `method-summary.csv` | Paired scores, field outcome counts, successful and failed request counts, and each run's completeness flag. |
+| `card-summary.csv` | Paired scores and request outcomes for each method and image. |
+| `field-details.csv` | Both scoring outcomes and request statuses for each evaluated field, keyed by dataset, method, and image filename. |
+
+In `field-details.csv`, `correct_delta` is `1` for a newly correct field, `-1` for a regression, and `0` for unchanged correctness. It is blank for fields expected to be absent, whose outcomes remain available in the two outcome columns. The `confirmed_absences` count combines observed `absent` and `unexpected` outcomes. CSVs contain outcome labels and filenames. Raw OCR text and answer key values are excluded.
+
 ## Run the tests
 
 ```powershell

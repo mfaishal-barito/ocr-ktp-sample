@@ -8,4 +8,5 @@
 .env.*
 /samples/*
 !/samples/benchmark_ktp.py
+!/samples/benchmark_report.py
 /src/test/python/__pycache__/
