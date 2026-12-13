@@ -22,3 +22,7 @@ A group of **KTP extractions** for separately supplied card images, with an outc
 **OCR method** is the Azure API version, analysis model, and features used for a **KTP extraction**.
 
 **Ground truth** is the set of field values and confirmed absences transcribed from a **KTP** image for comparison with a **KTP extraction**.
+
+**Overall field accuracy** is the percentage of verified values in the **ground truth** that the **KTP extraction** gets right across all cards. Each value counts equally, and the calculation excludes confirmed absences and unverified fields.
+
+**Ambiguous field** means a field on a **KTP** with multiple plausible readings and insufficient evidence to choose one.

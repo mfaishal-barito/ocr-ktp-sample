@@ -20,10 +20,12 @@ public final class KtpOcrService {
 
     private final AzureDocumentClient azure;
     private final KtpFieldMapper mapper;
+    private final BenchmarkAnalyses benchmark;
 
-    KtpOcrService(AzureDocumentClient azure, KtpFieldMapper mapper) {
+    KtpOcrService(AzureDocumentClient azure, KtpFieldMapper mapper, BenchmarkAnalyses benchmark) {
         this.azure = azure;
         this.mapper = mapper;
+        this.benchmark = benchmark;
     }
 
     public KtpFields extract(InputStreamSource file, OcrMethod method) {
@@ -39,7 +41,8 @@ public final class KtpOcrService {
         } catch (IOException ex) {
             throw new OcrFailure(INVALID_IMAGE);
         }
-        var analysis = azure.analyze(image, KtpImageValidator.validatedMediaType(image), method);
+        String mediaType = KtpImageValidator.validatedMediaType(image);
+        var analysis = benchmark.analyze(image, method, () -> azure.analyze(image, mediaType, method));
         return mapper.map(analysis, method.usesStructuredId());
     }
 }

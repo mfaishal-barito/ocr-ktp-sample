@@ -147,6 +147,14 @@ Accuracy is the number of matching fields divided by the number of fields with a
 
 The benchmark waits 12 seconds between uploads by default to reduce Azure throttling. Use `--pause-seconds` to change the delay. Use `--base-url` to point to a different app address or `--ground-truth` to use another answer key. Keep the images beside the answer key. The script exits with `1` when a request fails for a reason other than `KTP_UNREADABLE`, and with `2` if it cannot read its inputs or write an output file.
 
+### Compare mapper changes against the same Azure responses
+
+Start a local baseline build with the Spring argument `--ktp.benchmark.capture-dir=target/ocr-capture` and run the benchmark. Use a fresh capture directory for each baseline. The app saves the analysis before mapping it, so responses for unreadable cards can be replayed too. Use `--method v3.1-document` to run only the default method. The benchmark otherwise runs all five.
+
+Start the revised build with `--ktp.benchmark.replay-dir=target/ocr-capture` and repeat the benchmark with the same manifest, methods, and `--pause-seconds 0`. For offline startup set the Azure endpoint to `http://127.0.0.1:1` and the key to a placeholder. Replay matches the method and image bytes. A missing or invalid capture makes the benchmark incomplete. Save baseline and revised reports to distinct paths.
+
+Captures can contain identity data. Keep them local and Git-ignored, and keep raw OCR logging disabled. Use the 10-card set for development and a separate labeled set for rollout evaluation.
+
 ## Run the tests
 
 ```powershell

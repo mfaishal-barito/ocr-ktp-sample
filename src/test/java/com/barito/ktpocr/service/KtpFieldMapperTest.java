@@ -63,18 +63,18 @@ class KtpFieldMapperTest {
     }
 
     @Test
-    void mapsKtpTextAndPrefersTheBestPairForEachField() {
+    void mapsKtpTextAndKeepsAmbiguousNamesBlank() {
         var result = mapper.map(analysis(List.of(pair(" NIK: ", "0000 0000 0000 0001", 0.99),
                 pair("Nama", "CONTOH RENDAH", 0.4), pair("Nama", "CONTOH SATU", 0.99),
                 pair("Tempat/Tgl Lahir", "KOTA CONTOH", 0.9), pair("RT/RW", "001 / -", 0.9)),
                 "PROVINSI CONTOH", "KOTA CONTOH", "NIK: 9999999999999999", "Nama: CONTOH BARIS",
-                "Tempat/Tgl Lahir: TEMPAT LAIN, 4-2-1990", "Jenis kelamin: PEREMPUAN Gol. Darah: A",
+                "Tempat/Tgl Lahir: KOTA CONTOH, 4-2-1990", "Jenis kelamin: PEREMPUAN Gol. Darah: A",
                 "Alamat:", "JALAN CONTOH 1", "RT/RW: 002/003", "Kel/Desa: DESA CONTOH",
                 "Kecamatan: KECAMATAN CONTOH", "Agama: ISLAM", "Status Perkawinan: BELUM KAWIN",
                 "Pekerjaan: PELAJAR", "Kewarganegaraan: WNI", "Berlaku Hingga: SEUMUR HIDUP",
                 "KOTA CONTOH", "21-01-2020"), false);
 
-        assertThat(result).isEqualTo(new KtpFields("0000000000000001", "CONTOH SATU", "KOTA CONTOH",
+        assertThat(result).isEqualTo(new KtpFields("0000000000000001", null, "KOTA CONTOH",
                 "1990-02-04", "PEREMPUAN", "A", "JALAN CONTOH 1", "001", "003", "DESA CONTOH",
                 "KECAMATAN CONTOH", "KOTA CONTOH", "CONTOH", "ISLAM", "BELUM KAWIN", "PELAJAR", "WNI",
                 "SEUMUR HIDUP", "KOTA CONTOH", "2020-01-21"));
@@ -221,6 +221,94 @@ class KtpFieldMapperTest {
 
         assertThat(result.jenisKelamin()).isNull();
         assertThat(result.golonganDarah()).isNull();
+    }
+
+    @Test
+    void joinsWrappedTextAndSeparatesTheBirthDateFromOtherSameRowText() {
+        var result = mapAzure("""
+                {"keyValuePairs":[
+                  {"key":{"content":"Nama"},"value":{"content":"DWI"},"confidence":0.99},
+                  {"key":{"content":"Alamat"},"value":{"content":"JL. CONTOH"},"confidence":0.99}
+                ],"pages":[{"width":1000,"lines":[
+                  {"content":"NIK: 0000000000000002","polygon":[40,50,550,50,550,70,40,70]},
+                  {"content":"Nama:","polygon":[40,90,180,90,180,110,40,110]},
+                  {"content":"DWI","polygon":[230,90,300,90,300,110,230,110]},
+                  {"content":"CONTOH, JR.","polygon":[235,113,400,113,400,133,235,133]},
+                  {"content":"FOTO","polygon":[720,113,800,113,800,133,720,133]},
+                  {"content":"Tempat/Tgl Lahir:","polygon":[40,150,180,150,180,170,40,170]},
+                  {"content":"BANDUNG","polygon":[230,150,360,150,360,170,230,170]},
+                  {"content":"4 / 2 / 1990","polygon":[390,150,520,150,520,170,390,170]},
+                  {"content":"Jenis Kelamin:","polygon":[40,180,180,180,180,200,40,200]},
+                  {"content":"PEREMPUAN","polygon":[230,180,390,180,390,200,230,200]},
+                  {"content":"A","polygon":[470,180,485,180,485,200,470,200]},
+                  {"content":"Alamat:","polygon":[40,212,180,212,180,232,40,232]},
+                  {"content":"JL. CONTOH","polygon":[230,212,370,212,370,232,230,232]},
+                  {"content":"BLOK A/2","polygon":[230,236,370,236,370,256,230,256]},
+                  {"content":"RT/RW: 001/002","polygon":[40,266,380,266,380,286,40,286]}
+                ]}]}
+                """);
+        assertThat(result.nama()).isEqualTo("DWI CONTOH, JR.");
+        assertThat(result.alamat()).isEqualTo("JL. CONTOH BLOK A/2");
+        assertThat(result.tempatLahir()).isEqualTo("BANDUNG");
+        assertThat(result.tanggalLahir()).isEqualTo("1990-02-04");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+        assertThat(result.rt()).isEqualTo("001");
+    }
+
+    @Test
+    void leavesConflictingBirthDatesAndSexBlankEvenWithStructuredValues() {
+        var result = mapper.map(json.readValue("""
+                {"pages":[{"lines":[
+                  {"content":"NIK: 0000000000000002"},
+                  {"content":"Tempat/Tgl Lahir: BANDUNG, 4-2-1990"},
+                  {"content":"Tanggal Lahir: 5-2-1990"},
+                  {"content":"Jenis Kelamin: LAKI-LAKI"},
+                  {"content":"Jenis Kelamin: PEREMPUAN"}
+                ]}],"documents":[{"docType":"idDocument","fields":{
+                  "DateOfBirth":{"valueDate":"1990-02-04"},
+                  "Sex":{"valueString":"F"}
+                }}]}
+                """, AzureAnalysis.class), true);
+        assertThat(result.tempatLahir()).isEqualTo("BANDUNG");
+        assertThat(result.tanggalLahir()).isNull();
+        assertThat(result.jenisKelamin()).isNull();
+    }
+
+    @Test
+    void handlesObservedLabelErrorsAndMissingDateSeparators() {
+        var result = mapAzure("""
+                {"pages":[{"lines":[
+                  {"content":"NIK: 0000000000000002"},
+                  {"content":"Nema: CONTOH DUA"},
+                  {"content":"Tampat/Tgl Lahit: BANDUNG, 04 02 1990"},
+                  {"content":"Janis kelamın: PEREMPUAN Gol. Darah: AB"},
+                  {"content":"Alama! JL. CONTOH 1"}
+                ]}]}
+                """);
+        assertThat(result.nama()).isEqualTo("CONTOH DUA");
+        assertThat(result.tempatLahir()).isEqualTo("BANDUNG");
+        assertThat(result.tanggalLahir()).isEqualTo("1990-02-04");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+        assertThat(result.golonganDarah()).isEqualTo("AB");
+        assertThat(result.alamat()).isEqualTo("JL. CONTOH 1");
+    }
+
+    @Test
+    void associatesValuesOnARotatedCardAndRecoversSexBesideTheBloodLabel() {
+        var result = mapAzure("""
+                {"pages":[{"width":600,"lines":[
+                  {"content":"NIK: 0000000000000002","polygon":[90,40,90,400,70,400,70,40]},
+                  {"content":"Nama:","polygon":[120,40,120,160,100,160,100,40]},
+                  {"content":"CONTOH DUA","polygon":[120,220,120,320,100,320,100,220]},
+                  {"content":"PEREMPUAN","polygon":[150,220,150,340,130,340,130,220]},
+                  {"content":"Gol. Darah: A","polygon":[150,380,150,500,130,500,130,380]},
+                  {"content":"Alamat:","polygon":[180,40,180,160,160,160,160,40]},
+                  {"content":"JL. CONTOH 1","polygon":[180,220,180,370,160,370,160,220]}
+                ]}]}
+                """);
+        assertThat(result.nama()).isEqualTo("CONTOH DUA");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+        assertThat(result.alamat()).isEqualTo("JL. CONTOH 1");
     }
 
     private KtpFields mapAzure(String json) {

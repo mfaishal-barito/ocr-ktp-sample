@@ -116,6 +116,23 @@ class KtpBenchmarkTest(unittest.TestCase):
                 self.assertEqual(row[f"{method}_correct_fields"], str(score["correct"]))
                 self.assertEqual(row[f"{method}_accuracy_pct"], f"{100 * score['correct'] / 7:.1f}")
 
+    def test_method_option_selects_one_method(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory)
+            answer_key = source / "ground_truth.json"
+            (source / "ktp.png").write_bytes(b"SYNTHETIC-PNG")
+            answer_key.write_text('{"ktp.png": {"nama": "CONTOH SATU"}}', encoding="utf-8")
+            result = {field: None for field in benchmark_ktp.FIELDS}
+            result["nama"] = "CONTOH SATU"
+            arguments = [str(script), "--ground-truth", str(answer_key), "--method", "v3.1-document"]
+            with patch("sys.argv", arguments), patch("sys.stdout", new_callable=StringIO) as output, \
+                    patch("sys.stderr", new_callable=StringIO), \
+                    patch.object(benchmark_ktp, "extract", return_value=(result, 200, None)) as extract:
+                self.assertEqual(benchmark_ktp.main(), 0)
+                extract.assert_called_once()
+                self.assertEqual(extract.call_args.args[1], "v3.1-document")
+                self.assertIn("v3.1-document: 1/1", output.getvalue())
+
     def test_rejects_csv_paths_that_collide_with_inputs_or_json_report(self):
         with TemporaryDirectory() as directory:
             source = Path(directory)

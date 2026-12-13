@@ -119,12 +119,12 @@ def totals(counts):
     }
 
 
-def benchmark(base_url, samples, pause_seconds=0, *, progress=None):
+def benchmark(base_url, samples, pause_seconds=0, *, methods=METHODS, progress=None):
     results = {}
     complete = True
-    total_requests = len(METHODS) * len(samples) if progress is not None else 0
+    total_requests = len(methods) * len(samples) if progress is not None else 0
     request_number = 0
-    for method in METHODS:
+    for method in methods:
         by_field = {field: Counter() for field in FIELDS}
         by_card = {}
         counts = Counter()
@@ -189,6 +189,7 @@ def write_csv_summary(path, report):
 def main():
     parser = argparse.ArgumentParser(description="Compare KTP extraction fields across the five Azure methods.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080", help="KTP API base URL")
+    parser.add_argument("--method", choices=METHODS, help="Run one method (default: run all five)")
     parser.add_argument("--ground-truth", type=Path, default=Path(__file__).with_name("ground_truth.json"),
                         help="JSON answer key next to the sample images")
     parser.add_argument("--report", type=Path, help="Write detailed counts to this JSON file")
@@ -208,7 +209,8 @@ def main():
             raise ValueError("Choose output paths separate from the answer key and sample images.")
         if len(outputs) != len(set(outputs)):
             raise ValueError("Choose different paths for the JSON report and CSV summary.")
-        report = benchmark(args.base_url, samples, args.pause_seconds, progress=sys.stderr)
+        report = benchmark(args.base_url, samples, args.pause_seconds,
+                           methods=(args.method,) if args.method else METHODS, progress=sys.stderr)
         print_summary(report)
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
