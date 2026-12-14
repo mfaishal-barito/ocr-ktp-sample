@@ -23,6 +23,10 @@ A group of **KTP extractions** for separately supplied card images, with an outc
 
 **Ground truth** is the set of field values and confirmed absences transcribed from a **KTP** image for comparison with a **KTP extraction**.
 
+**Field error** is a wrong or missing value in a **KTP extraction** for a field with a verified value in the **ground truth**.
+
+**Field error rate** is the percentage of verified values for a field in the **ground truth** that result in a **field error**.
+
 **Overall field accuracy** is the percentage of verified values in the **ground truth** that the **KTP extraction** gets right across all cards. Each value counts equally, and the calculation excludes confirmed absences and unverified fields.
 
 **Ambiguous field** means a field on a **KTP** with multiple plausible readings and insufficient evidence to choose one.

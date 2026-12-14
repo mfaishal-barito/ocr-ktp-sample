@@ -145,6 +145,14 @@ The script reads `samples/ground_truth.json`, then submits each listed image to 
 
 Accuracy is the number of matching fields divided by the number of fields with a verified value. Text comparison ignores case and collapses whitespace. Punctuation, date strings, NIK, RT, and RW must match exactly. Failed requests count as missed fields. The script prints per-card scores and errors. The optional JSON report includes per-field counts and unexpected values for fields marked absent, expressed as outcome counts. Pass `--csv` to export one row per KTP with the labeled field count and each method's correct field count and accuracy percentage.
 
+After each method's per-card scores, the script lists fields with errors, ranked by the number of wrong or missing verified values. It breaks ties by higher error rate, then by field name. Each row gives the error count, verified count, error rate, and breakdown of wrong and missing values. Confirmed absences are tracked separately. When multiple methods run, the combined ranking pools counts across them, so three methods missing the NIK on one card count as three errors. The optional JSON report includes the same `field_error_ranking` at the top level and for each method.
+
+Use `--graph` to save a PNG from the same run. The chart shows wrong and missing values by field, the error rate for each field, and the per-method error counts and overall accuracy. Install Matplotlib with `python -m pip install matplotlib` to enable this option.
+
+```powershell
+python samples/benchmark_ktp.py --report samples/benchmark-results.json --graph samples/benchmark-field-errors.png
+```
+
 The benchmark waits 12 seconds between uploads by default to reduce Azure throttling. Use `--pause-seconds` to change the delay. Use `--base-url` to point to a different app address or `--ground-truth` to use another answer key. Keep the images beside the answer key. The script exits with `1` when a request fails for a reason other than `KTP_UNREADABLE`, and with `2` if it cannot read its inputs or write an output file.
 
 ### Compare mapper changes against the same Azure responses

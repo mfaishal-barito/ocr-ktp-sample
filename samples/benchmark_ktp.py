@@ -6,6 +6,7 @@ import json
 from math import isfinite
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from time import sleep
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -119,8 +120,22 @@ def totals(counts):
     }
 
 
+def rank_field_errors(field_scores):
+    ranking = []
+    for field, score in field_scores.items():
+        wrong, missing, labeled = score["wrong"], score["missing"], score["labeled"]
+        errors = wrong + missing
+        if errors:
+            ranking.append({
+                "field": field, "errors": errors, "wrong": wrong, "missing": missing,
+                "labeled": labeled, "error_rate_pct": 100 * errors / labeled,
+            })
+    return sorted(ranking, key=lambda row: (-row["errors"], -row["error_rate_pct"], row["field"]))
+
+
 def benchmark(base_url, samples, pause_seconds=0, *, methods=METHODS, progress=None):
     results = {}
+    combined_scores = {field: Counter() for field in FIELDS}
     complete = True
     total_requests = len(methods) * len(samples) if progress is not None else 0
     request_number = 0
@@ -149,11 +164,24 @@ def benchmark(base_url, samples, pause_seconds=0, *, methods=METHODS, progress=N
             card_counts = Counter(outcomes.values())
             counts.update(card_counts)
             by_card[filename] = {**totals(card_counts), "status": status, "error": error, "fields": outcomes}
+        field_scores = {field: totals(field_counts) for field, field_counts in by_field.items()}
+        for field, score in field_scores.items():
+            combined_scores[field].update(score)
         results[method] = {
-            **totals(counts), "cards": by_card,
-            "fields": {field: totals(field_counts) for field, field_counts in by_field.items()},
+            **totals(counts), "cards": by_card, "fields": field_scores,
+            "field_error_ranking": rank_field_errors(field_scores),
         }
-    return {"complete": complete, "methods": results}
+    return {"complete": complete, "methods": results,
+            "field_error_ranking": rank_field_errors(combined_scores)}
+
+
+def print_field_errors(heading, ranking, *, indent=""):
+    print(f"{indent}{heading}")
+    if not ranking:
+        print(f"{indent}  No field errors.")
+    for row in ranking:
+        print(f"{indent}  {row['field']}  {row['errors']}/{row['labeled']} errors "
+              f"({row['error_rate_pct']:.1f}%, {row['wrong']} wrong, {row['missing']} missing)")
 
 
 def print_summary(report):
@@ -163,6 +191,9 @@ def print_summary(report):
         for filename, card in result["cards"].items():
             error = f" [{card['error']}]" if card["error"] else ""
             print(f"  {filename}: {card['correct']}/{card['labeled']}{error}")
+        print_field_errors("Field errors", result["field_error_ranking"], indent="  ")
+    if len(report["methods"]) > 1:
+        print_field_errors("Field errors across methods", report["field_error_ranking"])
     if not report["complete"]:
         print("Benchmark incomplete due to request failures.")
 
@@ -186,6 +217,67 @@ def write_csv_summary(path, report):
             writer.writerow(row)
 
 
+def write_graph(path, report, figure):
+    from matplotlib.ticker import MaxNLocator
+
+    methods = sorted(report["methods"].items(), key=lambda item: (-item[1]["correct"] / item[1]["labeled"], item[0]))
+    ranking = report["field_error_ranking"]
+    card_count = len(methods[0][1]["cards"])
+    coverage = f"{card_count} cards | {len(methods)} OCR method" + ("s" if len(methods) > 1 else "")
+    if not report["complete"]:
+        coverage += " | Incomplete due to request failures"
+    figure.suptitle(f"KTP benchmark field errors\n{coverage}", fontsize=14)
+    figure.set_size_inches(12, max(3.3, 2.1 + 0.34 * len(ranking)))
+
+    if not ranking:
+        chart = figure.subplots()
+        chart.set_axis_off()
+        accuracy = "\n".join(f"{method}  {score['correct'] / score['labeled']:.1%}" for method, score in methods)
+        chart.text(0.5, 0.5, f"No field errors\n\n{accuracy}", ha="center", va="center", transform=chart.transAxes)
+    else:
+        chart, matrix = figure.subplots(1, 2, sharey=True, gridspec_kw={"width_ratios": [1.2, 1]})
+        positions = range(len(ranking))
+        wrong = [row["wrong"] for row in ranking]
+        missing = [row["missing"] for row in ranking]
+        chart.barh(positions, wrong, color="#245b87", label="Wrong")
+        chart.barh(positions, missing, left=wrong, color="#d89231", label="Missing")
+        chart.set_yticks(positions, [row["field"] for row in ranking])
+        chart.set_ylim(len(ranking) - 0.5, -0.5)
+        chart.set_xlim(0, ranking[0]["errors"] * 1.45)
+        chart.xaxis.set_major_locator(MaxNLocator(integer=True))
+        chart.set_xlabel("Errors")
+        chart.set_axisbelow(True)
+        chart.grid(axis="x", alpha=0.2)
+        chart.spines[["top", "right", "left"]].set_visible(False)
+        chart.tick_params(axis="y", length=0)
+        chart.legend(loc="lower left", bbox_to_anchor=(0, 1), ncols=2, frameon=False, borderaxespad=0)
+        for position, row in enumerate(ranking):
+            label = f"{row['errors']}/{row['labeled']} ({row['error_rate_pct']:.1f}%)"
+            chart.annotate(label, (row["errors"], position), xytext=(5, 0), textcoords="offset points",
+                           va="center", fontsize=9)
+
+        counts = [[score["fields"][row["field"]]["wrong"] + score["fields"][row["field"]]["missing"]
+                   for _, score in methods] for row in ranking]
+        maximum = max(max(row) for row in counts)
+        matrix.imshow(counts, aspect="auto", cmap="Blues", vmin=0, vmax=maximum)
+        method_labels = [name.replace("-", "\n", 1) + f"\n{score['correct'] / score['labeled']:.1%}"
+                         for name, score in methods]
+        matrix.set_xticks(range(len(methods)), method_labels, fontsize=8)
+        matrix.xaxis.tick_top()
+        matrix.tick_params(axis="both", length=0, labelleft=False)
+        matrix.set_xlabel("Errors by method · Overall accuracy above each column")
+        matrix.spines[:].set_visible(False)
+        for y, row in enumerate(counts):
+            for x, count in enumerate(row):
+                matrix.text(x, y, count, ha="center", va="center", fontsize=9,
+                            color="white" if count / maximum > 0.6 else "#183044")
+
+    with TemporaryDirectory(dir=path.parent) as staging:
+        image = Path(staging) / "benchmark.png"
+        figure.savefig(image, dpi=160)
+        image.replace(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare KTP extraction fields across the five Azure methods.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080", help="KTP API base URL")
@@ -194,6 +286,7 @@ def main():
                         help="JSON answer key next to the sample images")
     parser.add_argument("--report", type=Path, help="Write detailed counts to this JSON file")
     parser.add_argument("--csv", type=Path, help="Write per-KTP scores to this CSV file")
+    parser.add_argument("--graph", type=Path, help="Write a PNG of field errors and OCR method accuracy")
     parser.add_argument("--pause-seconds", type=float, default=12,
                         help="Seconds to wait between uploads (default: %(default)s)")
     args = parser.parse_args()
@@ -204,11 +297,20 @@ def main():
         samples = read_samples(args.ground_truth)
         inputs = {args.ground_truth.resolve(),
                   *((args.ground_truth.parent / filename).resolve() for filename, *_ in samples)}
-        outputs = [path.resolve() for path in (args.report, args.csv) if path is not None]
+        outputs = [path.resolve() for path in (args.report, args.csv, args.graph) if path is not None]
         if inputs.intersection(outputs):
             raise ValueError("Choose output paths separate from the answer key and sample images.")
         if len(outputs) != len(set(outputs)):
-            raise ValueError("Choose different paths for the JSON report and CSV summary.")
+            raise ValueError("Choose different paths for the JSON report, CSV summary, and graph.")
+        figure = None
+        if args.graph:
+            if args.graph.suffix.lower() != ".png":
+                raise ValueError("Choose a .png path for --graph.")
+            try:
+                from matplotlib.figure import Figure
+            except ModuleNotFoundError as error:
+                raise ValueError("Install Matplotlib with python -m pip install matplotlib.") from error
+            figure = Figure(layout="constrained")
         report = benchmark(args.base_url, samples, args.pause_seconds,
                            methods=(args.method,) if args.method else METHODS, progress=sys.stderr)
         print_summary(report)
@@ -216,6 +318,9 @@ def main():
             args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if args.csv:
             write_csv_summary(args.csv, report)
+        if figure is not None:
+            write_graph(args.graph, report, figure)
+            print(f"Wrote benchmark graph to {args.graph}")
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
