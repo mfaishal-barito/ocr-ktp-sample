@@ -68,10 +68,10 @@ final class KtpFieldMapper {
             .map(label -> label.replace(" ", "[\\s./,\\-]+"))
             .collect(Collectors.joining("|", "(", ")"));
     private static final Pattern LEADING_LABEL = Pattern.compile(
-            "^" + LABEL_PATTERN + "(?=\\s|[:：!]|$)\\s*[:：!]?\\s*",
+            "^" + LABEL_PATTERN + "(?=\\s|[:：·!]|$)\\s*[:：·!]?\\s*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern INLINE_LABEL = Pattern.compile(
-            "(?<!\\S)" + LABEL_PATTERN + "\\s*[:：]\\s*", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+            "(?<!\\S)" + LABEL_PATTERN + "\\s*[:：·]\\s*", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern CITY_HEADER = Pattern.compile(
             "^(?:KABUPATEN|KAB\\.|KOTA)[: ]+(.+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern DATE_AT_END = Pattern.compile(
@@ -84,8 +84,9 @@ final class KtpFieldMapper {
             .withResolverStyle(ResolverStyle.STRICT);
     private static final Pattern MALE = Pattern.compile("LAKI[\\s\\p{Pd}]*LAKI");
     private static final Pattern SEX_BEFORE_BLOOD = Pattern.compile(
-            "^(PEREMPUAN|LAKI[\\s\\p{Pd}]*LAKI)\\s+(?:GOL\\.?\\s+DARA[HN]|GOLONGAN\\s+DARAH)\\b.*$",
+            "^(.+?)\\s+(?:GOL\\.?\\s+DARA[HN]|GOLONGAN\\s+DARAH)\\b.*$",
             Pattern.DOTALL);
+    private static final Pattern BLANK_VALUE = Pattern.compile("(?U)[\\s\\p{Pd}]*");
     private static final Pattern BLOOD_TYPE = Pattern.compile("(?:AB|A|B|O)[+-]?");
     private static final Set<Field> KTP_LABELS = EnumSet.of(NIK, BIRTH, BLOOD, RT_RW, VALIDITY);
     private static final Set<Field> FOOTER_ADJACENT_FIELDS = EnumSet.of(OCCUPATION, NATIONALITY, VALIDITY);
@@ -99,13 +100,14 @@ final class KtpFieldMapper {
         Map<Field, String> lineValues = new EnumMap<>(Field.class);
         Map<Field, List<Reading>> readings = new EnumMap<>(Field.class);
         Set<Field> observed = EnumSet.noneOf(Field.class);
+        Set<Field> unmatched = EnumSet.noneOf(Field.class);
         var page = analysis.pages() == null || analysis.pages().isEmpty() ? null : analysis.pages().getFirst();
         Layout layout = readLayout(page);
-        PlaceAndDate footer = readLines(page, layout, lineValues, observed, readings);
+        PlaceAndDate footer = readLines(page, layout, lineValues, observed, readings, unmatched);
         if (layout != null) {
             putIfReadable(lineValues, CITY, layout.headerCity());
         }
-        readPairs(analysis.keyValuePairs(), values, observed, layout, lineValues, readings);
+        readPairs(analysis.keyValuePairs(), values, observed, layout, lineValues, readings, unmatched);
         lineValues.forEach(values::putIfAbsent);
         Set<Field> ambiguous = EnumSet.noneOf(Field.class);
         if (layout != null) {
@@ -130,10 +132,12 @@ final class KtpFieldMapper {
         if (!readableKtp) {
             throw new OcrFailure(KTP_UNREADABLE);
         }
+        String religion = values.getOrDefault(RELIGION,
+                unmatched.contains(RELIGION) ? KtpMasterData.OTHER_RELIGION : null);
         return new KtpFields(values.get(NIK), values.get(NAME), values.get(BIRTH_PLACE), values.get(BIRTH_DATE),
                 values.get(SEX), values.get(BLOOD), values.get(ADDRESS), values.get(RT), values.get(RW),
                 values.get(VILLAGE), values.get(DISTRICT), values.get(CITY), values.get(PROVINCE),
-                values.get(RELIGION), values.get(MARITAL), values.get(OCCUPATION), values.get(NATIONALITY),
+                religion, values.get(MARITAL), values.get(OCCUPATION), values.get(NATIONALITY),
                 values.get(VALIDITY), values.get(ISSUE_PLACE), values.get(ISSUE_DATE));
     }
 
@@ -203,7 +207,8 @@ final class KtpFieldMapper {
             return null;
         }
         return Stream.of(field.valueString(), field.valueDate(), field.valueCountryRegion(), field.content())
-                .filter(value -> value != null && !value.isBlank()).findFirst().map(String::strip).orElse(null);
+                .filter(value -> value != null && !value.isBlank()).findFirst()
+                .map(KtpFieldMapper::cleanOcrText).map(String::strip).orElse(null);
     }
 
     private static String normalizedIdNumber(String value) {
@@ -257,7 +262,7 @@ final class KtpFieldMapper {
 
     private static void readPairs(List<AzureAnalysis.KeyValuePair> pairs, Map<Field, String> values,
                                   Set<Field> observed, Layout layout, Map<Field, String> lineValues,
-                                  Map<Field, List<Reading>> readings) {
+                                  Map<Field, List<Reading>> readings, Set<Field> unmatched) {
         Map<Field, Double> confidence = new EnumMap<>(Field.class);
         if (pairs == null) {
             return;
@@ -266,7 +271,7 @@ final class KtpFieldMapper {
             if (pair == null || pair.key() == null || pair.key().content() == null) {
                 continue;
             }
-            Field field = LABELS.get(normalizeLabel(pair.key().content()));
+            Field field = LABELS.get(normalizeLabel(cleanOcrText(pair.key().content())));
             if (field == null) {
                 continue;
             }
@@ -275,9 +280,9 @@ final class KtpFieldMapper {
                 continue;
             }
             double score = pair.confidence() == null ? 0 : pair.confidence();
-            for (LabeledValue candidate : inlineValues(field, pair.value().content().strip())) {
+            for (LabeledValue candidate : inlineValues(field, cleanOcrText(pair.value().content()).strip())) {
                 observed.add(candidate.field());
-                for (LabeledValue normalized : normalizeValue(candidate)) {
+                for (LabeledValue normalized : normalizeReading(candidate, unmatched)) {
                     Field target = normalized.field();
                     if (COMPARED_FIELDS.contains(target)) {
                         addReading(readings, normalized, false);
@@ -297,14 +302,15 @@ final class KtpFieldMapper {
     }
 
     private static PlaceAndDate readLines(AzureAnalysis.Page page, Layout layout, Map<Field, String> values,
-                                          Set<Field> observed, Map<Field, List<Reading>> readings) {
+                                          Set<Field> observed, Map<Field, List<Reading>> readings,
+                                          Set<Field> unmatched) {
         if (page == null || page.lines() == null) {
             return new PlaceAndDate(null, null);
         }
         Map<AzureAnalysis.Text, String> replacements = layout == null ? Map.of() : layout.replacements();
         List<String> lines = page.lines().stream()
                 .filter(line -> line != null && line.content() != null)
-                .map(line -> replacements.getOrDefault(line, line.content()).strip())
+                .map(line -> replacements.getOrDefault(line, cleanOcrText(line.content())).strip())
                 .filter(line -> !line.isBlank())
                 .toList();
         boolean startedBody = false;
@@ -334,7 +340,7 @@ final class KtpFieldMapper {
                         && !LEADING_LABEL.matcher(lines.get(index + 1)).find()) {
                     raw = lines.get(++index);
                 }
-                for (LabeledValue normalized : normalizeValue(new LabeledValue(field, raw))) {
+                for (LabeledValue normalized : normalizeReading(new LabeledValue(field, raw), unmatched)) {
                     if (COMPARED_FIELDS.contains(normalized.field())) {
                         addReading(readings, normalized, positioned);
                     } else {
@@ -356,7 +362,10 @@ final class KtpFieldMapper {
         }
         PageAxes axes = PageAxes.from(page.lines());
         List<PositionedLine> lines = page.lines().stream().filter(line -> line != null && line.content() != null)
-                .map(line -> new PositionedLine(line, Box.from(line.polygon(), axes), leadingField(line.content())))
+                .map(line -> {
+                    String text = cleanOcrText(line.content());
+                    return new PositionedLine(line, Box.from(line.polygon(), axes), leadingField(text), text);
+                })
                 .filter(line -> line.box() != null).toList();
         Map<AzureAnalysis.Text, String> replacements = new HashMap<>();
         Set<Field> ambiguous = EnumSet.noneOf(Field.class);
@@ -386,7 +395,7 @@ final class KtpFieldMapper {
                 continue;
             }
             if (line.field() == null && line.box().left() >= columnStart) {
-                candidates.add(new IssueText(line, line.source().content().strip(), "", line.box(),
+                candidates.add(new IssueText(line, line.text().strip(), "", line.box(),
                         spans(line.source())));
             } else if (FOOTER_ADJACENT_FIELDS.contains(line.field())) {
                 candidates.addAll(splitFooterText(line, words, columnStart, rowHeight));
@@ -409,7 +418,7 @@ final class KtpFieldMapper {
             return List.of();
         }
         return words.stream().filter(word -> word != null && word.span() != null && word.content() != null)
-                .map(word -> new PositionedWord(word, Box.from(word.polygon(), axes)))
+                .map(word -> new PositionedWord(word, Box.from(word.polygon(), axes), cleanOcrText(word.content())))
                 .filter(word -> word.box() != null)
                 .sorted(Comparator.comparingInt(word -> word.source().span().offset())).toList();
     }
@@ -426,8 +435,8 @@ final class KtpFieldMapper {
                 continue;
             }
             List<PositionedWord> right = lineWords.subList(i, lineWords.size());
-            String suffix = right.stream().map(word -> word.source().content()).collect(Collectors.joining(" "));
-            String body = withoutSuffix(line.source().content(), suffix);
+            String suffix = right.stream().map(PositionedWord::text).collect(Collectors.joining(" "));
+            String body = withoutSuffix(line.text(), suffix);
             if (body != null && !body.isBlank()) {
                 candidates.add(new IssueText(line, suffix, body, next.union(right.getLast().box()),
                         right.stream().map(word -> word.source().span()).toList()));
@@ -469,7 +478,7 @@ final class KtpFieldMapper {
         double nikRow = lines.stream().filter(line -> line.field() == NIK)
                 .mapToDouble(line -> line.box().centerY()).min().orElse(Double.NEGATIVE_INFINITY);
         var candidates = lines.stream().filter(line -> line.box().centerY() < nikRow)
-                .map(line -> line.source().content().strip())
+                .map(line -> line.text().strip())
                 .filter(text -> CITY_HEADER.matcher(text).matches()).distinct().limit(2).toList();
         return candidates.size() == 1 ? candidates.getFirst() : null;
     }
@@ -480,7 +489,7 @@ final class KtpFieldMapper {
             if (label.field() != BIRTH) {
                 continue;
             }
-            String text = label.source().content().strip();
+            String text = label.text().strip();
             var leading = LEADING_LABEL.matcher(text);
             leading.find();
             String firstPart = text.substring(leading.end());
@@ -572,7 +581,7 @@ final class KtpFieldMapper {
             if (!COMPARED_FIELDS.contains(field)) {
                 continue;
             }
-            String text = label.source().content().strip();
+            String text = label.text().strip();
             var leading = LEADING_LABEL.matcher(text);
             if (!leading.find()) {
                 continue;
@@ -586,7 +595,7 @@ final class KtpFieldMapper {
                 if (candidates.isEmpty()) {
                     continue;
                 }
-                if (candidates.stream().map(line -> field == SEX ? sexValue(detachedText(line))
+                if (candidates.stream().map(line -> field == SEX ? KtpMasterData.SEX.match(sexText(detachedText(line)))
                                 : comparableText(detachedText(line)))
                         .distinct().limit(2).count() > 1) {
                     ambiguous.add(field);
@@ -641,18 +650,18 @@ final class KtpFieldMapper {
         var lineSpans = spans(label.source());
         String firstToken = value.split("\\s+", 2)[0];
         var starts = words.stream().filter(word -> lineSpans.stream().anyMatch(span -> span.contains(word.source().span()))
-                        && word.source().content().equals(firstToken))
+                        && word.text().equals(firstToken))
                 .limit(2).toList();
         return starts.size() == 1 ? starts.getFirst().box().left() : Double.NaN;
     }
 
     private static String detachedText(PositionedLine line) {
-        return line.source().content().strip().replaceFirst("^(?:[:：·]\\s*|[.]\\s+)", "");
+        return line.text().strip().replaceFirst("^(?:[:：·]\\s*|[.]\\s+)", "");
     }
 
     private static boolean plausibleDetached(Field field, String value) {
         if (field == SEX) {
-            return sexValue(value) != null;
+            return KtpMasterData.SEX.match(sexText(value)) != null;
         }
         if (INLINE_LABEL.matcher(value).find() || value.isBlank()) {
             return false;
@@ -672,7 +681,7 @@ final class KtpFieldMapper {
             if (!DETACHED_FIELDS.contains(anchor.field())) {
                 continue;
             }
-            String label = replacements.getOrDefault(anchor.source(), anchor.source().content()).strip();
+            String label = replacements.getOrDefault(anchor.source(), anchor.text()).strip();
             var leading = LEADING_LABEL.matcher(label);
             if (!leading.find() || leading.end() != label.length()) {
                 continue;
@@ -680,9 +689,9 @@ final class KtpFieldMapper {
             double rightLimit = anchor.field() == BLOOD ? pageWidth : anchor.box().left() + pageWidth / 2;
             var nearby = detachedValues(lines, anchor, rightLimit, replacements);
             if (nearby.size() == 1) {
-                var source = nearby.getFirst().source();
-                replacements.put(anchor.source(), label + " " + source.content().strip());
-                replacements.put(source, "");
+                var value = nearby.getFirst();
+                replacements.put(anchor.source(), label + " " + value.text().strip());
+                replacements.put(value.source(), "");
             }
         }
     }
@@ -694,7 +703,7 @@ final class KtpFieldMapper {
             return;
         }
         var candidates = lines.stream().filter(line -> line.field() == null && !replacements.containsKey(line.source())
-                        && sexValue(detachedText(line)) != null
+                        && exactSex(detachedText(line))
                         && lines.stream().anyMatch(blood -> blood.field() == BLOOD
                             && blood.box().left() >= line.box().right()
                             && Math.abs(blood.box().centerY() - line.box().centerY()) <= line.box().height() / 2))
@@ -773,9 +782,17 @@ final class KtpFieldMapper {
         return values;
     }
 
+    private static List<LabeledValue> normalizeReading(LabeledValue candidate, Set<Field> unmatched) {
+        var normalized = normalizeValue(candidate);
+        if (candidate.field() == RELIGION && !normalized.isEmpty() && normalized.getFirst().value() == null) {
+            unmatched.add(RELIGION);
+        }
+        return normalized;
+    }
+
     private static List<LabeledValue> normalizeValue(LabeledValue candidate) {
-        String value = candidate.value().strip().replaceFirst("^[:：]\\s*", "");
-        if (value.isEmpty() || value.matches("[-–—]+")) {
+        String value = candidate.value().strip().replaceFirst("^[:：·]\\s*", "");
+        if (BLANK_VALUE.matcher(value).matches()) {
             return List.of();
         }
         Field field = candidate.field();
@@ -784,7 +801,9 @@ final class KtpFieldMapper {
                 String digits = value.replaceAll("[\\s\\p{Zs}]", "");
                 yield List.of(new LabeledValue(NIK, digits.matches("[0-9]{16}") ? digits : null));
             }
-            case SEX -> List.of(new LabeledValue(SEX, sexValue(value)));
+            case SEX -> List.of(new LabeledValue(SEX, KtpMasterData.SEX.match(sexText(value))));
+            case RELIGION -> List.of(new LabeledValue(RELIGION, KtpMasterData.RELIGION.match(value)));
+            case MARITAL -> List.of(new LabeledValue(MARITAL, KtpMasterData.MARITAL.match(value)));
             case BLOOD -> {
                 String bloodType = value.toUpperCase(Locale.ROOT);
                 yield List.of(new LabeledValue(BLOOD, BLOOD_TYPE.matcher(bloodType).matches() ? bloodType : null));
@@ -815,13 +834,15 @@ final class KtpFieldMapper {
         return value.matches("[0-9]{1,3}") ? value : null;
     }
 
-    private static String sexValue(String value) {
+    private static String sexText(String value) {
         String sex = value.strip().replaceFirst("^(?:[:：·]\\s*|[.]\\s+)", "").toUpperCase(Locale.ROOT);
         var merged = SEX_BEFORE_BLOOD.matcher(sex);
-        if (merged.matches()) {
-            sex = merged.group(1);
-        }
-        return sex.equals("PEREMPUAN") ? sex : MALE.matcher(sex).matches() ? "LAKI-LAKI" : null;
+        return merged.matches() ? merged.group(1) : sex;
+    }
+
+    private static boolean exactSex(String value) {
+        String sex = sexText(value);
+        return sex.equals("PEREMPUAN") || MALE.matcher(sex).matches();
     }
 
     private static String birthDate(String value) {
@@ -875,6 +896,13 @@ final class KtpFieldMapper {
                 .replaceAll("\\p{M}+", "").replaceAll("[^A-Z0-9]+", " ").strip();
     }
 
+    private static String cleanOcrText(String text) {
+        return Normalizer.normalize(text, Normalizer.Form.NFC)
+                .replace('ı', 'i').replace('İ', 'I')
+                .replace('Ş', 'S').replace('ş', 's').replace('Ș', 'S').replace('ș', 's')
+                .replace('Ø', 'O').replace('ø', 'o').replace('Ų', 'U').replace('ų', 'u');
+    }
+
     private record LabeledValue(Field field, String value) {}
 
     private record Reading(String text, boolean positioned) {}
@@ -911,9 +939,9 @@ final class KtpFieldMapper {
     private record IssueText(PositionedLine line, String content, String body, Box box,
                              List<AzureAnalysis.Span> spans) {}
 
-    private record PositionedLine(AzureAnalysis.Text source, Box box, Field field) {}
+    private record PositionedLine(AzureAnalysis.Text source, Box box, Field field, String text) {}
 
-    private record PositionedWord(AzureAnalysis.Word source, Box box) {}
+    private record PositionedWord(AzureAnalysis.Word source, Box box, String text) {}
 
     private record PageAxes(double cos, double sin) {
         static PageAxes from(List<AzureAnalysis.Text> lines) {

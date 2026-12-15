@@ -96,6 +96,16 @@ Both ID methods can use structured fields from the same Azure response to fill g
 
 The single endpoint returns this field structure on HTTP `200`. All fields are nullable strings. Dates use `YYYY-MM-DD`, and `berlakuHingga` can also be `SEUMUR HIDUP`.
 
+The API corrects OCR lookalikes such as `ı` → `i`, `Ş` → `S`, and `ø` → `o` while preserving other accents, digits, and punctuation in the extracted text. It uses exact and close spelling matches to return these master-data values.
+
+| Field | Canonical values | Fallback for unmatched text |
+| --- | --- | --- |
+| `agama` | `ISLAM`, `KRISTEN`, `KATOLIK`, `HINDU`, `BUDDHA`, `LAIN-LAIN` | `LAIN-LAIN` |
+| `statusPerkawinan` | `BELUM KAWIN`, `KAWIN`, `CERAI`, `JANDA / DUDA` | `null` |
+| `jenisKelamin` | `LAKI-LAKI`, `PEREMPUAN` | `null` |
+
+Missing, blank, and dash-only values return `null`. `CERAI HIDUP` and `CERAI MATI` map to `CERAI`. `JANDA` and `DUDA` map to `JANDA / DUDA`.
+
 ```json
 {
   "nik": "0000000000000001",
@@ -141,7 +151,7 @@ Start the app with the configured Azure resource and leave raw OCR debug logging
 python samples/benchmark_ktp.py --report samples/benchmark-results.json --csv samples/benchmark-summary-per-ktp.csv
 ```
 
-The script reads `samples/ground_truth.json`, then submits each listed image to all five methods through the local API. The answer key is a JSON object keyed by image filename, with expected `KtpFields` values under each filename. Use strings for printed values, ISO dates, and `null` for confirmed absences. Omit fields you cannot verify. The images, answer key, and report in `samples/` are Git-ignored.
+The script reads `samples/ground_truth.json`, then submits each listed image to all five methods through the local API. The answer key is a JSON object keyed by image filename, with expected `KtpFields` values under each filename. Use strings for printed values, ISO dates, canonical master-data values such as `KATOLIK` for a card that prints `KATHOLIK`, and `null` for confirmed absences. Omit fields you cannot verify. The images, answer key, and report in `samples/` are Git-ignored.
 
 Accuracy is the number of matching fields divided by the number of fields with a verified value. Text comparison ignores case and collapses whitespace. Punctuation, date strings, NIK, RT, and RW must match exactly. Failed requests count as missed fields. The script prints per-card scores and errors. The optional JSON report includes per-field counts and unexpected values for fields marked absent, expressed as outcome counts. Pass `--csv` to export one row per KTP with the labeled field count and each method's correct field count and accuracy percentage.
 

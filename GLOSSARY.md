@@ -13,6 +13,8 @@ The 16-digit population identification number printed on a **KTP**.
 **KTP extraction**  
 The set of named fields read from the image of one **KTP**. Unreadable or absent fields have no value.
 
+**Master data** is the set of approved values for Agama, Status Perkawinan, and Jenis Kelamin in a **KTP extraction**.
+
 **Partial extraction**  
 A **KTP extraction** from a recognizably KTP-like image with one or more unreadable or absent fields.
 

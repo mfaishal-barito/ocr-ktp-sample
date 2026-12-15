@@ -311,6 +311,89 @@ class KtpFieldMapperTest {
         assertThat(result.alamat()).isEqualTo("JL. CONTOH 1");
     }
 
+    @Test
+    void correctsMasterDataSpellingsAndKeepsExistingSourcePrecedence() {
+        var result = mapper.map(analysis(List.of(pair("Agama", "H1NDU", 0.8), pair("Agama", "KRSITEN", 0.9),
+                        pair("Status Perkawinan", "unrelated text", 0.99), pair("Jenis Kelamin", "PEREMPAUN", 0.9)),
+                "NIK: 0000000000000002", "Agama: ISLAM", "Status Perkawinan: belumkawim",
+                "Jenis Kelamin: PEREMPUAN Gol. Darah: A"), false);
+
+        assertThat(result.agama()).isEqualTo("KRISTEN");
+        assertThat(result.statusPerkawinan()).isEqualTo("BELUM KAWIN");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+        assertThat(result.golonganDarah()).isEqualTo("A");
+    }
+
+    @Test
+    void convertsMasterDataVariantsToCanonicalValues() {
+        for (String value : List.of("CERAI HIDUP", "CERAI MATI")) {
+            assertThat(mapper.map(analysis(null, "NIK: 0000000000000002", "Status Perkawinan: " + value),
+                    false).statusPerkawinan()).isEqualTo("CERAI");
+        }
+        for (String value : List.of("JANDA", "DUDA", "janda/duda")) {
+            assertThat(mapper.map(analysis(null, "NIK: 0000000000000002", "Status Perkawinan: " + value),
+                    false).statusPerkawinan()).isEqualTo("JANDA / DUDA");
+        }
+        var result = mapper.map(analysis(null, "NIK: 0000000000000002", "Agama: KATHOLIK",
+                "Status Perkawinan: kawin", "Jenis Kelamin: LAKL—LAKL"), false);
+        assertThat(result.agama()).isEqualTo("KATOLIK");
+        assertThat(result.statusPerkawinan()).isEqualTo("KAWIN");
+        assertThat(result.jenisKelamin()).isEqualTo("LAKI-LAKI");
+    }
+
+    @Test
+    void usesOtherReligionOnlyForUnmatchedTextWithNoMatchingReading() {
+        var pairs = List.of(pair("Agama", "unknown", 0.99));
+        assertThat(mapper.map(analysis(pairs, "NIK: 0000000000000002", "Agama: BUDHA"), false).agama())
+                .isEqualTo("BUDDHA");
+        assertThat(mapper.map(analysis(pairs, "NIK: 0000000000000002"), false).agama()).isEqualTo("LAIN-LAIN");
+        assertThat(mapper.map(analysis(null, "NIK: 0000000000000002", "Agama: —  -"), false).agama()).isNull();
+        assertThat(mapper.map(analysis(null, "NIK: 0000000000000002", "Agama:"), false).agama()).isNull();
+        assertThat(mapper.map(analysis(null, "NIK: 0000000000000002", "Status Perkawinan: BELUM"), false)
+                .statusPerkawinan()).isNull();
+    }
+
+    @Test
+    void cleansPositionedLabelsAndWordsBeforeJoiningReadings() {
+        var result = mapAzure("""
+                {"keyValuePairs":[
+                  {"key":{"content":"Nama"},"value":{"content":"SA"}},
+                  {"key":{"content":"Ştatus Perkawınan"},"value":{"content":"KAWİN Agama · İSLAM"}}
+                ],"pages":[{"width":1000,"lines":[
+                  {"content":"NIK: 0000000000000002","polygon":[40,50,550,50,550,70,40,70]},
+                  {"content":"Nama · ŞA","polygon":[40,90,270,90,270,110,40,110],
+                   "spans":[{"offset":0,"length":9}]},
+                  {"content":"D'Étoile","polygon":[230,114,350,114,350,134,230,134]},
+                  {"content":"Tempat/Tgl Lahır · BØGOR, 4-2-1990","polygon":[40,150,540,150,540,170,40,170]}
+                ],"words":[{"content":"SA","polygon":[230,90,270,90,270,110,230,110],
+                            "span":{"offset":7,"length":2}}]}]}
+                """);
+
+        assertThat(result.nama()).isEqualTo("SA D'Étoile");
+        assertThat(result.tempatLahir()).isEqualTo("BOGOR");
+        assertThat(result.tanggalLahir()).isEqualTo("1990-02-04");
+        assertThat(result.statusPerkawinan()).isEqualTo("KAWIN");
+        assertThat(result.agama()).isEqualTo("ISLAM");
+    }
+
+    @Test
+    void cleansStructuredIdTextAndPreservesOtherAccentsAndPunctuation() {
+        var result = mapper.map(json.readValue("""
+                {"documents":[{"docType":"idDocument.nationalIdentityCard","fields":{
+                  "CountryRegion":{"valueCountryRegion":"ıDN"},
+                  "DocumentNumber":{"valueString":"0000000000000002"},
+                  "FirstName":{"valueString":"ȘŲŞİ"},
+                  "LastName":{"valueString":"José"},
+                  "Address":{"content":"Jl. Bøgor · 2/3"},
+                  "Sex":{"valueString":"F"}
+                }}]}
+                """, AzureAnalysis.class), true);
+
+        assertThat(result.nama()).isEqualTo("SUSI José");
+        assertThat(result.alamat()).isEqualTo("Jl. Bogor · 2/3");
+        assertThat(result.jenisKelamin()).isEqualTo("PEREMPUAN");
+    }
+
     private KtpFields mapAzure(String json) {
         return mapper.map(this.json.readValue(json, AzureAnalysis.class), false);
     }
